@@ -108,7 +108,7 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsDialog(state: AppState, onClose: () -> Unit) {
     var c by remember { mutableStateOf(state.config) }
@@ -276,7 +276,7 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
 fun ScriptDialog(state: AppState, onClose: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var errors by remember { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(Unit) { text = state.core.call("script_get")["script"]!!.jsonPrimitive.content }
+    LaunchedEffect(Unit) { text = runCatching { state.core.call("script_get")["script"]!!.jsonPrimitive.content }.getOrDefault("") }
     LaunchedEffect(text) {
         kotlinx.coroutines.delay(400)
         val r = runCatching { state.core.call("script_check", mapOf("script" to str(text))) }.getOrNull() ?: return@LaunchedEffect

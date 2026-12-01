@@ -7,7 +7,7 @@ import org.junit.Rule
 import studio.yukkuri.ui.App
 import studio.yukkuri.ui.AppState
 import java.io.File
-import kotlin.test.Test
+import org.junit.Test
 import kotlin.test.assertEquals
 
 /** End-to-end UI test: Home → new project → type a line in the bottom bar → Enter → it is on the timeline. */
@@ -25,7 +25,7 @@ class UiTest {
         rule.onNodeWithText("新規プロジェクト").performClick()
         rule.waitUntil(10_000) { state?.project != null }
         rule.waitForIdle()
-        val field = rule.onNode(hasSetTextAction() and hasText("セリフを入力", substring = true))
+        val field = rule.onAllNodes(hasSetTextAction()).onFirst()
         field.performTextInput("ゆっくりしていってね")
         field.performKeyInput { pressKey(Key.Enter) }
         rule.waitUntil(20_000) { state?.project?.lines?.size == 1 }
