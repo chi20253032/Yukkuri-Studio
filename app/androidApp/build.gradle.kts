@@ -8,7 +8,9 @@ val appVersion = (findProperty("yk.version") as String?) ?: "1.0.0"
 
 android {
     namespace = "studio.yukkuri"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     defaultConfig {
         applicationId = "studio.yukkuri"
         minSdk = 26
