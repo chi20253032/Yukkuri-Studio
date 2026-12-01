@@ -248,7 +248,7 @@ fun InputBar(state: AppState) {
                         checked = state.inputCharacter == c.id,
                         onCheckedChange = { state.inputCharacter = c.id },
                         shapes = when {
-                            p.characters.size == 1 -> ToggleButtonDefaults.shapes()
+                            p.characters.size == 1 -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                             i == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                             i == p.characters.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                             else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
