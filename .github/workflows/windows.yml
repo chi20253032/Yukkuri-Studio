@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.14.3" }
+        with: { gradle-version: "9.6.0" }
 
       - name: Build Rust core (DLL)
         shell: bash
@@ -150,19 +150,15 @@ jobs:
             YukkuriStudio-Setup-*.exe
             YukkuriStudio-*.msi
 
-      - name: Publish release
+      - name: Publish release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
-          name: Yukkuri Studio ${{ env.APP_VERSION }} (Windows build ${{ github.run_number }})
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          target_commitish: ${{ github.sha }}
+          tag_name: ${{ github.ref_name }}
+          name: Yukkuri Studio ${{ github.ref_name }}
           files: |
             YukkuriStudio-Setup-*.exe
             YukkuriStudio-*.msi
-          body: |
-            Windows インストーラー: YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe
-            commit ${{ github.sha }}
 
       - name: Report errors as annotations
         if: failure()
@@ -182,7 +178,7 @@ jobs:
         with:
           tag_name: ci-logs-${{ github.run_number }}
           name: CI logs ${{ github.run_number }}
-          prerelease: true
+          draft: true
           target_commitish: ${{ github.sha }}
           files: |
             *.log

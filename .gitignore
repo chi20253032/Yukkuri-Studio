@@ -10,3 +10,4 @@ plugins/bouyomi/out/
 *.log
 e2e/
 local.properties
+app/androidApp/src/main/jniLibs/

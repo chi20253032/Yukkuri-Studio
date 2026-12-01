@@ -35,23 +35,23 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.14.3" }
+        with: { gradle-version: "9.6.0" }
 
       - name: Build Rust core for Android
         working-directory: core
         run: |
           echo "rust start" >> ../steps.log
           cargo install cargo-ndk --locked 2>&1 | tail -2
-          cargo ndk -t arm64-v8a -t x86_64 --platform 26 -o ../app/composeApp/src/androidMain/jniLibs build --release -p yukkuri-core 2>&1 | tee ../rust-android.log; test ${PIPESTATUS[0]} -eq 0
-          ls -laR ../app/composeApp/src/androidMain/jniLibs
+          cargo ndk -t arm64-v8a -t x86_64 --platform 26 -o ../app/androidApp/src/main/jniLibs build --release -p yukkuri-core 2>&1 | tee ../rust-android.log; test ${PIPESTATUS[0]} -eq 0
+          ls -laR ../app/androidApp/src/main/jniLibs
           echo "rust ok" >> ../steps.log
 
       - name: Build APK
         working-directory: app
         run: |
           echo "gradle start" >> ../steps.log
-          gradle :composeApp:assembleRelease -Pyk.android=true -Pyk.version=${{ env.APP_VERSION }} -Pyk.versionCode=${{ github.run_number }} --stacktrace 2>&1 | tee ../gradle-android.log; test ${PIPESTATUS[0]} -eq 0
-          cp composeApp/build/outputs/apk/release/*.apk ../YukkuriStudio-${{ env.APP_VERSION }}.apk
+          gradle :androidApp:assembleRelease -Pyk.version=${{ env.APP_VERSION }} -Pyk.versionCode=${{ github.run_number }} --stacktrace 2>&1 | tee ../gradle-android.log; test ${PIPESTATUS[0]} -eq 0
+          cp androidApp/build/outputs/apk/release/*.apk ../YukkuriStudio-${{ env.APP_VERSION }}.apk
           echo "gradle ok" >> ../steps.log
 
       - name: Verify APK contents
@@ -63,14 +63,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: YukkuriStudio-android, path: "YukkuriStudio-*.apk" }
 
-      - name: Publish release
+      - name: Publish release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: android-build-${{ github.run_number }}
-          name: Yukkuri Studio ${{ env.APP_VERSION }} (Android build ${{ github.run_number }})
-          prerelease: true
-          target_commitish: ${{ github.sha }}
-          files: YukkuriStudio-*.apk
+          tag_name: ${{ github.ref_name }}
+          name: Yukkuri Studio ${{ github.ref_name }}
+          files: |
+            YukkuriStudio-*.apk
 
       - name: Upload logs (failure)
         if: failure()
@@ -78,6 +78,6 @@ jobs:
         with:
           tag_name: ci-logs-android-${{ github.run_number }}
           name: Android CI logs ${{ github.run_number }}
-          prerelease: true
+          draft: true
           target_commitish: ${{ github.sha }}
           files: "*.log"
