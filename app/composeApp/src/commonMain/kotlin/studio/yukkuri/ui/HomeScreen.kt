@@ -69,7 +69,7 @@ fun HomeScreen(state: AppState, onSettings: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp)) {
                     Text("最近のプロジェクト", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
                     OutlinedButton(onClick = {
-                        state.platform.pickOpen("プロジェクトを開く", listOf("ykproj", "ykscript"))?.let { state.openProject(it) }
+                        state.launch { state.platform.pickOpen("プロジェクトを開く", listOf("ykproj", "ykscript"))?.let { state.openProject(it) } }
                     }) {
                         Icon(Icons.Filled.FolderOpen, null)
                         Spacer(Modifier.width(8.dp))

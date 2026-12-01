@@ -67,7 +67,9 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
 
 /// Encoders that the bundled ffmpeg supports *and* that actually work on this machine.
 pub fn available_encoders() -> Vec<String> {
-    let Some(ff) = find_ffmpeg() else { return vec![] };
+    let Some(ff) = find_ffmpeg() else {
+        return if cfg!(target_os = "android") { vec!["mediacodec_h264".into()] } else { vec![] };
+    };
     let wanted = ["libx264", "libx265", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf", "libsvtav1", "prores_ks"];
     let out = Command::new(&ff).args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).output();
     let Ok(out) = out else { return vec![] };
@@ -166,6 +168,10 @@ pub fn export(
     cancel: &AtomicBool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if find_ffmpeg().is_none() {
+        return crate::export_android::export(project, voices, renderer, opt, cancel, progress);
+    }
     let ff = find_ffmpeg().ok_or("ffmpeg が見つかりません")?;
     let w = opt.width.unwrap_or(project.settings.width) & !1;
     let h = opt.height.unwrap_or(project.settings.height) & !1;

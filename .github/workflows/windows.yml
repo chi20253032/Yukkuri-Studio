@@ -85,10 +85,13 @@ jobs:
             if ($exe) { $ref = $exe.FullName; Write-Host "referencing $ref" }
           } catch { Write-Host "BouyomiChan download failed, using stub: $_" }
           ./build.ps1 -Out out -BouyomiExe $ref *>&1 | Tee-Object -FilePath ../../plugin-build.log
+          if (-not (Test-Path out/YukkuriBridge.exe)) { throw "plugin build produced nothing" }
+          "plugin ok" | Out-File -Append ../../steps.log
 
       - name: Gather resources (DLL, ffmpeg, fonts, plugin)
         shell: pwsh
         run: |
+          Start-Transcript -Path gather.log
           $res = "app/composeApp/resources"
           New-Item -ItemType Directory -Force "$res/windows/bouyomi", "$res/common/fonts" | Out-Null
           Copy-Item core/target/release/yukkuri_core.dll "$res/windows/"
@@ -101,6 +104,8 @@ jobs:
           Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/google/fonts/raw/main/ofl/mplusrounded1c/MPLUSRounded1c-ExtraBold.ttf" -OutFile "$res/common/fonts/MPLUSRounded1c-ExtraBold.ttf"
           Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/google/fonts/raw/main/ofl/mplusrounded1c/OFL.txt" -OutFile "$res/common/fonts/OFL.txt"
           Get-ChildItem -Recurse $res | Select-Object FullName, Length
+          "gather ok" | Out-File -Append steps.log
+          Stop-Transcript
 
       - name: Desktop tests (model, FFI, UI)
         shell: bash
@@ -160,8 +165,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for f in rust-build.log plugin-build.log gradle-test.log gradle-package.log; do
+          echo "::error title=steps::$(cat steps.log 2>/dev/null | tr '\r\n' '  ')"
+          for f in plugin-build.log gather.log gradle-test.log gradle-package.log; do
             [ -f "$f" ] || continue
-            grep -E "^e: |error|Error|FAILED|What went wrong|Exception|failed" "$f" | grep -v "warning" | head -40 | while IFS= read -r l; do echo "::error title=$f::${l:0:900}"; done
+            echo "::error title=$f-tail::$(tail -c 1500 "$f" | tr '\r\n' '  ' | sed 's/\x1b\[[0-9;]*m//g')"
+            grep -aE "^e: |error CS|Error:|FAILED|What went wrong|Exception|Could not" "$f" | head -30 | while IFS= read -r l; do echo "::error title=$f::${l:0:900}"; done
           done
           find app/composeApp/build/test-results -name "*.xml" -exec grep -l "<failure" {} \; 2>/dev/null | head -5 | while read x; do grep -A3 "<failure" "$x" | head -8 | tr '\n' ' ' | cut -c1-900 | sed 's/^/::error title=junit::/'; echo; done

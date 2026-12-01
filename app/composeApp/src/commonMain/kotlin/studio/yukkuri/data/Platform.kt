@@ -14,9 +14,9 @@ interface PlatformApi {
     val isDesktop: Boolean
     val core: NativeCore
     fun dataDir(): String
-    fun pickOpen(title: String, extensions: List<String>): String?
-    fun pickSave(title: String, defaultName: String, extension: String): String?
-    fun pickDirectory(title: String): String?
+    suspend fun pickOpen(title: String, extensions: List<String>): String?
+    suspend fun pickSave(title: String, defaultName: String, extension: String): String?
+    suspend fun pickDirectory(title: String): String?
     fun reveal(path: String)
     fun rgbaToImage(bytes: ByteArray, w: Int, h: Int): ImageBitmap
     fun loadImage(path: String): ImageBitmap?

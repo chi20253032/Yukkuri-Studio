@@ -1,11 +1,11 @@
-//! Audio playback for preview. Uses cpal on Windows/Android; no-op elsewhere.
+//! Audio playback for preview: cpal (WASAPI) on Windows, AAudio on Android, no-op elsewhere.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub type Stereo = Arc<(Vec<f32>, Vec<f32>)>;
 
-#[cfg(any(windows, target_os = "android"))]
+#[cfg(windows)]
 mod imp {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -91,6 +91,117 @@ mod imp {
         }
         pub fn position(&self) -> f64 {
             self.pos.load(Ordering::Relaxed) as f64 / self.rate.load(Ordering::Relaxed).max(1) as f64
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod imp {
+    //! AAudio (API 26+) output stream with a data callback.
+    use super::*;
+    use std::ffi::c_void;
+
+    type Builder = c_void;
+    type Stream = c_void;
+    type Callback = extern "C" fn(*mut Stream, *mut c_void, *mut c_void, i32) -> i32;
+
+    #[link(name = "aaudio")]
+    extern "C" {
+        fn AAudio_createStreamBuilder(b: *mut *mut Builder) -> i32;
+        fn AAudioStreamBuilder_setFormat(b: *mut Builder, f: i32);
+        fn AAudioStreamBuilder_setChannelCount(b: *mut Builder, c: i32);
+        fn AAudioStreamBuilder_setSampleRate(b: *mut Builder, r: i32);
+        fn AAudioStreamBuilder_setPerformanceMode(b: *mut Builder, m: i32);
+        fn AAudioStreamBuilder_setDataCallback(b: *mut Builder, cb: Callback, user: *mut c_void);
+        fn AAudioStreamBuilder_openStream(b: *mut Builder, s: *mut *mut Stream) -> i32;
+        fn AAudioStreamBuilder_delete(b: *mut Builder) -> i32;
+        fn AAudioStream_requestStart(s: *mut Stream) -> i32;
+        fn AAudioStream_requestStop(s: *mut Stream) -> i32;
+        fn AAudioStream_close(s: *mut Stream) -> i32;
+    }
+
+    struct Shared {
+        data: Stereo,
+        cursor: AtomicU64,
+        playing: AtomicBool,
+    }
+
+    extern "C" fn cb(_s: *mut Stream, user: *mut c_void, audio: *mut c_void, frames: i32) -> i32 {
+        let sh = unsafe { &*(user as *const Shared) };
+        let out = unsafe { std::slice::from_raw_parts_mut(audio as *mut f32, frames as usize * 2) };
+        let mut c = sh.cursor.load(Ordering::Relaxed) as usize;
+        let (l, r) = (&sh.data.0, &sh.data.1);
+        for f in out.chunks_mut(2) {
+            if c < l.len() {
+                f[0] = l[c];
+                f[1] = r[c];
+                c += 1;
+            } else {
+                f[0] = 0.0;
+                f[1] = 0.0;
+                sh.playing.store(false, Ordering::Relaxed);
+            }
+        }
+        sh.cursor.store(c as u64, Ordering::Relaxed);
+        0 // AAUDIO_CALLBACK_RESULT_CONTINUE
+    }
+
+    pub struct Player {
+        stream: *mut Stream,
+        shared: Option<Box<Shared>>,
+    }
+    unsafe impl Send for Player {}
+    unsafe impl Sync for Player {}
+
+    impl Player {
+        pub fn new() -> Player {
+            Player { stream: std::ptr::null_mut(), shared: None }
+        }
+        pub fn available(&self) -> bool {
+            true
+        }
+        pub fn play(&mut self, data: Stereo, rate: u32, from: f64) -> Result<(), String> {
+            self.stop();
+            let sh = Box::new(Shared { data, cursor: AtomicU64::new((from * rate as f64) as u64), playing: AtomicBool::new(true) });
+            unsafe {
+                let mut b = std::ptr::null_mut();
+                if AAudio_createStreamBuilder(&mut b) != 0 {
+                    return Err("AAudio を初期化できません".into());
+                }
+                AAudioStreamBuilder_setFormat(b, 2); // FLOAT
+                AAudioStreamBuilder_setChannelCount(b, 2);
+                AAudioStreamBuilder_setSampleRate(b, rate as i32);
+                AAudioStreamBuilder_setPerformanceMode(b, 12); // LOW_LATENCY
+                AAudioStreamBuilder_setDataCallback(b, cb, &*sh as *const Shared as *mut c_void);
+                let mut s = std::ptr::null_mut();
+                let r = AAudioStreamBuilder_openStream(b, &mut s);
+                AAudioStreamBuilder_delete(b);
+                if r != 0 {
+                    return Err(format!("AAudio ストリームを開けません ({r})"));
+                }
+                AAudioStream_requestStart(s);
+                self.stream = s;
+            }
+            self.shared = Some(sh);
+            Ok(())
+        }
+        pub fn stop(&mut self) {
+            if !self.stream.is_null() {
+                unsafe {
+                    AAudioStream_requestStop(self.stream);
+                    AAudioStream_close(self.stream);
+                }
+                self.stream = std::ptr::null_mut();
+            }
+            if let Some(s) = &self.shared {
+                s.playing.store(false, Ordering::Relaxed);
+            }
+        }
+        pub fn playing(&self) -> bool {
+            self.shared.as_ref().is_some_and(|s| s.playing.load(Ordering::Relaxed))
+        }
+        pub fn position(&self) -> f64 {
+            self.shared.as_ref().map(|s| s.cursor.load(Ordering::Relaxed) as f64 / 48_000.0).unwrap_or(0.0)
         }
     }
 }

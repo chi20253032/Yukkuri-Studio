@@ -4,6 +4,8 @@ pub mod ai;
 pub mod audio;
 pub mod engine;
 pub mod export;
+#[cfg(target_os = "android")]
+pub mod export_android;
 pub mod ffi;
 pub mod kana;
 pub mod model;

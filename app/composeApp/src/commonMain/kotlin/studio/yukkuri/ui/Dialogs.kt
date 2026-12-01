@@ -61,7 +61,7 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(path, { path = it }, label = { Text("保存先") }, singleLine = true, modifier = Modifier.weight(1f))
                     IconButton(onClick = {
-                        state.platform.pickSave("書き出し先", p.name + ".mp4", if (encoder == "prores_ks") "mov" else "mp4")?.let { path = it }
+                        state.launch { state.platform.pickSave("書き出し先", p.name + ".mp4", if (encoder == "prores_ks") "mov" else "mp4")?.let { path = it } }
                     }) { Icon(Icons.Filled.FolderOpen, "参照") }
                 }
                 EnumDropdown("エンコーダー", encoder, encoders, { encoderNames[it] ?: it }, { encoder = it })
@@ -133,11 +133,12 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(c.engines.bouyomiDir, { c = c.copy(engines = c.engines.copy(bouyomiDir = it)) }, label = { Text("棒読みちゃんのフォルダ") }, singleLine = true, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { state.platform.pickDirectory("棒読みちゃんのフォルダ")?.let { c = c.copy(engines = c.engines.copy(bouyomiDir = it)) } }) { Icon(Icons.Filled.FolderOpen, "参照") }
+                                IconButton(onClick = { state.launch { state.platform.pickDirectory("棒読みちゃんのフォルダ")?.let { c = c.copy(engines = c.engines.copy(bouyomiDir = it)) } } }) { Icon(Icons.Filled.FolderOpen, "参照") }
                             }
                             OutlinedButton(onClick = {
-                                val dir = c.engines.bouyomiDir.ifBlank { state.platform.pickDirectory("棒読みちゃんのフォルダ") ?: "" }
-                                if (dir.isNotBlank()) state.launch {
+                                state.launch {
+                                    val dir = c.engines.bouyomiDir.ifBlank { state.platform.pickDirectory("棒読みちゃんのフォルダ") ?: "" }
+                                    if (dir.isBlank()) return@launch
                                     val r = state.core.call("install_bouyomi_plugin", mapOf("dir" to str(dir)))
                                     c = c.copy(engines = c.engines.copy(bouyomiDir = dir))
                                     test = "プラグインを導入しました。棒読みちゃんを再起動し、プラグインタブで有効にしてください: " + r["installed"]?.jsonPrimitive?.content
@@ -251,7 +252,7 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
                         ColorField("リボンの色", a.accent) { c = c.copy(appearance = a.copy(accent = it)) }
                         ColorField("肌の色", a.skin) { c = c.copy(appearance = a.copy(skin = it)) }
                         OutlinedButton(onClick = {
-                            state.platform.pickDirectory("立ち絵フォルダ（base.png, eyes_open.png, mouth_a.png …）")?.let { c = c.copy(appearance = Appearance.Images(it)) }
+                            state.launch { state.platform.pickDirectory("立ち絵フォルダ（base.png, eyes_open.png, mouth_a.png …）")?.let { c = c.copy(appearance = Appearance.Images(it)) } }
                         }) { Text("立ち絵画像フォルダを使う") }
                     }
                     is Appearance.Images -> {
@@ -337,7 +338,7 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { s = s.copy(background = Background.Gradient(Rgba(40, 60, 120), Rgba(12, 16, 40))) }) { Text("グラデーション") }
                     OutlinedButton(onClick = { s = s.copy(background = Background.Color(Rgba(0, 177, 64))) }) { Text("単色") }
-                    OutlinedButton(onClick = { state.platform.pickOpen("背景画像", listOf("png", "jpg", "jpeg", "webp"))?.let { s = s.copy(background = Background.Image(it)) } }) { Text("画像") }
+                    OutlinedButton(onClick = { state.launch { state.platform.pickOpen("背景画像", listOf("png", "jpg", "jpeg", "webp"))?.let { s = s.copy(background = Background.Image(it)) } } }) { Text("画像") }
                 }
             }
         },

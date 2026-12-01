@@ -74,7 +74,7 @@ object DesktopPlatform : PlatformApi {
         return File(base, "YukkuriStudio").apply { mkdirs() }.path
     }
 
-    override fun pickOpen(title: String, extensions: List<String>): String? {
+    override suspend fun pickOpen(title: String, extensions: List<String>): String? {
         val d = FileDialog(null as Frame?, title, FileDialog.LOAD)
         d.setFilenameFilter { _, name -> extensions.any { name.lowercase().endsWith(".$it") } }
         if (System.getProperty("os.name").lowercase().contains("win")) d.file = extensions.joinToString(";") { "*.$it" }
@@ -82,7 +82,7 @@ object DesktopPlatform : PlatformApi {
         return d.file?.let { File(d.directory, it).path }
     }
 
-    override fun pickSave(title: String, defaultName: String, extension: String): String? {
+    override suspend fun pickSave(title: String, defaultName: String, extension: String): String? {
         val d = FileDialog(null as Frame?, title, FileDialog.SAVE)
         d.file = defaultName
         d.isVisible = true
@@ -91,7 +91,7 @@ object DesktopPlatform : PlatformApi {
         return if (path.lowercase().endsWith(".$extension")) path else "$path.$extension"
     }
 
-    override fun pickDirectory(title: String): String? {
+    override suspend fun pickDirectory(title: String): String? {
         val c = JFileChooser().apply {
             dialogTitle = title
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY

@@ -22,6 +22,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import studio.yukkuri.data.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -213,8 +214,9 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
 }
 
 @Composable
-private fun AddButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    FilledTonalButton(onClick = onClick, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+private fun AddButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: suspend () -> Unit) {
+    val scope = rememberCoroutineScope()
+    FilledTonalButton(onClick = { scope.launch { onClick() } }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         Icon(icon, null, Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, Modifier.weight(1f))

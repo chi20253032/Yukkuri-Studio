@@ -21,11 +21,11 @@
 
 ## 1. 重要な前提・リスク（最初に合意が必要）
 
-1. **「本物のゆっくりボイス」= 株式会社アクエストの AquesTalk**。
-   - AquesTalk1/10 は**商用ライセンス製品**であり、DLLをアプリに同梱・再配布するには**開発ライセンス購入が必要**です。
-   - 方針: アプリ本体にはDLLを同梱せず、**ユーザーが正規入手した AquesTalk DLL を設定画面で指定する方式**（YMM4と同じ方式）。Rust から `libloading` で動的ロード。
-   - DLL未指定時のフォールバック: 内蔵の簡易フォルマント合成（"ゆっくり風"）＋ VOICEVOX / COEIROINK エンジン連携。
-   - Android: AquesTalk for Android（.so）も同様にユーザー持ち込み or ライセンス購入が前提。
+1. **「本物のゆっくりボイス」= 棒読みちゃん連携（決定）**。
+   - 棒読みちゃんに同梱の AquesTalk 音声を、Yukkuri Studio 専用プラグイン（`plugins/bouyomi`、C#/x86）経由で **WAV として取得**。
+   - プラグイン未導入時は、同梱の `YukkuriBridge.exe` が棒読みちゃんフォルダの AquesTalk DLL を直接読み込み同じ声を提供。
+   - 通信: TCP 127.0.0.1:50801、1 行 JSON リクエスト → JSON ヘッダ＋WAV。
+   - 棒読みちゃん未起動時は内蔵フォルマント合成 / VOICEVOX にフォールバック。
 2. **キャラクター素材**（霊夢・魔理沙の立ち絵）は二次創作ガイドラインに従い、**ユーザーが入手した素材（きつね式/nicotalk形式PSD・PNG）を読み込む**。デフォルトは自作オリジナル汎用キャラ。
 3. **Windows exe のビルド**: 本環境はLinuxコンテナのため、Windows向けビルドは **GitHub Actions の `windows-latest` ランナー**で行い、成果物（インストーラーexe）をReleaseとして配布する。
 4. 規模: YMM4は長年開発されたアプリ。「ほぼ全面で上回る」は段階的に達成する（下記マイルストーン）。一気に全実装を進めるが、各段階でビルド可能・テスト済みの状態を保つ。
@@ -156,7 +156,12 @@ scene "導入" bgm "assets/bgm/calm.ogg" volume 0.3 {
 
 ---
 
-## 7. 確認したい事項
+## 7. 決定事項
+1. 音声: 棒読みちゃんプラグイン方式
+2. AI: Claude API（ユーザーの API キー）
+3. 配布: GitHub Actions (windows-latest) でインストーラーを作成し Releases で配布
+
+## 8. 当初の確認事項（解決済み）
 1. AquesTalk の扱い: **ユーザー持ち込みDLL方式**でよいか（同梱にはライセンス購入が必要）。
 2. AI共作のLLM: Claude API（ユーザーのAPIキー入力）を既定にしてよいか。
 3. インストーラー生成をGitHub Actions（Windowsランナー）で行い、Releaseから配布する方式でよいか。
