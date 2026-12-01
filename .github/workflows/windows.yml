@@ -101,20 +101,21 @@ jobs:
           $ff = Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           Copy-Item $ff.FullName "$res/windows/ffmpeg.exe"
           Copy-Item (Join-Path $ff.Directory.Parent.FullName "LICENSE.txt") "$res/windows/FFMPEG-LICENSE.txt" -ErrorAction SilentlyContinue
-          try {
-            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/google/fonts/main/ofl/mplusrounded1c/MPLUSRounded1c-ExtraBold.ttf" -OutFile "$res/common/fonts/MPLUSRounded1c-ExtraBold.ttf"
-            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/google/fonts/main/ofl/mplusrounded1c/OFL.txt" -OutFile "$res/common/fonts/OFL.txt"
-          } catch { Write-Host "::warning::font download failed, system fonts will be used: $_" }
+          Copy-Item assets/fonts/* "$res/common/fonts/"
           Get-ChildItem -Recurse $res | Select-Object FullName, Length
           "gather ok" | Out-File -Append steps.log
           Stop-Transcript
+          exit 0
 
       - name: Desktop tests (model, FFI, UI)
         shell: bash
         working-directory: app
         env:
           YK_CORE_LIB: ${{ github.workspace }}\core\target\release\yukkuri_core.dll
-        run: gradle :composeApp:desktopTest --stacktrace 2>&1 | tee ../gradle-test.log; test ${PIPESTATUS[0]} -eq 0
+        run: |
+          echo "gradle-test start" >> ../steps.log
+          gradle :composeApp:desktopTest --stacktrace 2>&1 | tee ../gradle-test.log; test ${PIPESTATUS[0]} -eq 0
+          echo "gradle-test ok" >> ../steps.log
 
       - name: Package installers (exe + msi)
         shell: bash

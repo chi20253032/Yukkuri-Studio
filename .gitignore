@@ -6,7 +6,6 @@ app/.kotlin/
 app/composeApp/resources/windows/*.dll
 app/composeApp/resources/windows/*.exe
 app/composeApp/resources/windows/bouyomi/
-app/composeApp/resources/common/fonts/
 plugins/bouyomi/out/
 *.log
 e2e/
