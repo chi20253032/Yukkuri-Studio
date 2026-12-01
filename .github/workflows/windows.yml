@@ -175,3 +175,15 @@ jobs:
             grep -aE "^e: |error CS|Error:|FAILED|What went wrong|Exception|Could not" "$f" | head -30 | while IFS= read -r l; do echo "::error title=$f::${l:0:900}"; done
           done
           find app/composeApp/build/test-results -name "*.xml" -exec grep -l "<failure" {} \; 2>/dev/null | head -5 | while read x; do grep -A3 "<failure" "$x" | head -8 | tr '\n' ' ' | cut -c1-900 | sed 's/^/::error title=junit::/'; echo; done
+
+      - name: Upload logs (failure)
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-logs-${{ github.run_number }}
+          name: CI logs ${{ github.run_number }}
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          files: |
+            *.log
+            app/composeApp/build/reports/tests/desktopTest/index.html
