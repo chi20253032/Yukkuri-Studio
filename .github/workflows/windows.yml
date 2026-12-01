@@ -187,3 +187,4 @@ jobs:
           files: |
             *.log
             app/composeApp/build/reports/tests/desktopTest/index.html
+            app/composeApp/build/compose/logs/**/*.txt

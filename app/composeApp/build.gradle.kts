@@ -50,9 +50,9 @@ compose.desktop {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "YukkuriStudio"
             packageVersion = appVersion
-            description = "ゆっくり実況・解説動画制作ソフト"
+            description = "Yukkuri Studio - yukkuri video editor"
             vendor = "Yukkuri Studio"
-            copyright = "© 2026 Yukkuri Studio"
+            copyright = "Copyright 2026 Yukkuri Studio"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
             modules("java.instrument", "java.management", "jdk.unsupported", "java.naming")
             windows {
