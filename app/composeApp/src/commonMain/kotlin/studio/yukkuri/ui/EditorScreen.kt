@@ -90,7 +90,12 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
         },
         bottomBar = { InputBar(state) },
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(pad)) {
+        if (maxWidth < 900.dp) {
+            CompactEditor(state, onEditCharacter = { editCharacter = it })
+            return@BoxWithConstraints
+        }
+        Column(Modifier.fillMaxSize()) {
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 AssetPanel(state, onEditCharacter = { editCharacter = it }, modifier = Modifier.width(250.dp).fillMaxHeight())
                 PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
@@ -102,6 +107,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                 }
             }
             Timeline(state, Modifier.fillMaxWidth().height(230.dp))
+        }
         }
     }
     if (showExport) ExportDialog(state) { showExport = false }
@@ -317,3 +323,34 @@ fun InputBar(state: AppState) {
 }
 
 private val digitKeys = listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine)
+
+
+/** Phone layout: preview on top, then a tab switcher for timeline / properties / assets / AI. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CompactEditor(state: AppState, onEditCharacter: (Character) -> Unit) {
+    var tab by remember { mutableStateOf(0) }
+    LaunchedEffect(state.aiOpen) { if (state.aiOpen) tab = 3 }
+    Column(Modifier.fillMaxSize()) {
+        PreviewPane(state, Modifier.fillMaxWidth().aspectRatio(1.35f))
+        PrimaryTabRowCompat(tab) { tab = it }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (tab) {
+                0 -> Timeline(state, Modifier.fillMaxSize())
+                1 -> Inspector(state, Modifier.fillMaxSize())
+                2 -> AssetPanel(state, onEditCharacter, Modifier.fillMaxSize())
+                else -> AiPanel(state, Modifier.fillMaxSize())
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PrimaryTabRowCompat(tab: Int, onTab: (Int) -> Unit) {
+    PrimaryTabRow(selectedTabIndex = tab) {
+        listOf("タイムライン", "プロパティ", "素材", "AI").forEachIndexed { i, t ->
+            Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(t) })
+        }
+    }
+}
