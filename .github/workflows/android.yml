@@ -1,0 +1,83 @@
+name: android
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_VERSION: "1.0.0"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: core }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14.3" }
+
+      - name: Build Rust core for Android
+        working-directory: core
+        run: |
+          echo "rust start" >> ../steps.log
+          cargo install cargo-ndk --locked 2>&1 | tail -2
+          cargo ndk -t arm64-v8a -t x86_64 --platform 26 -o ../app/composeApp/src/androidMain/jniLibs build --release -p yukkuri-core 2>&1 | tee ../rust-android.log; test ${PIPESTATUS[0]} -eq 0
+          ls -laR ../app/composeApp/src/androidMain/jniLibs
+          echo "rust ok" >> ../steps.log
+
+      - name: Build APK
+        working-directory: app
+        run: |
+          echo "gradle start" >> ../steps.log
+          gradle :composeApp:assembleRelease -Pyk.android=true -Pyk.version=${{ env.APP_VERSION }} -Pyk.versionCode=${{ github.run_number }} --stacktrace 2>&1 | tee ../gradle-android.log; test ${PIPESTATUS[0]} -eq 0
+          cp composeApp/build/outputs/apk/release/*.apk ../YukkuriStudio-${{ env.APP_VERSION }}.apk
+          echo "gradle ok" >> ../steps.log
+
+      - name: Verify APK contents
+        run: |
+          unzip -l YukkuriStudio-*.apk | grep -E "libyukkuri_core.so|libjnidispatch.so|fonts/" | tee apk-contents.txt
+          grep -q "arm64-v8a/libyukkuri_core.so" apk-contents.txt
+          grep -q "libjnidispatch.so" apk-contents.txt
+
+      - uses: actions/upload-artifact@v4
+        with: { name: YukkuriStudio-android, path: "YukkuriStudio-*.apk" }
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-build-${{ github.run_number }}
+          name: Yukkuri Studio ${{ env.APP_VERSION }} (Android build ${{ github.run_number }})
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          files: YukkuriStudio-*.apk
+
+      - name: Upload logs (failure)
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-logs-android-${{ github.run_number }}
+          name: Android CI logs ${{ github.run_number }}
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          files: "*.log"

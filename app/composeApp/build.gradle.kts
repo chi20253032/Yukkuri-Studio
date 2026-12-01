@@ -5,13 +5,18 @@ plugins {
     kotlin("plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.compose")
+    id("com.android.application") apply false
 }
+
+val android = (findProperty("yk.android") as String?) == "true"
+if (android) apply(plugin = "com.android.application")
 
 val appVersion = (findProperty("yk.version") as String?) ?: "1.0.0"
 
 kotlin {
     jvmToolchain(21)
     jvm("desktop")
+    if (android) androidTarget()
 
     sourceSets {
         val commonMain by getting {
@@ -30,6 +35,16 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
                 implementation("net.java.dev.jna:jna:5.17.0")
+            }
+        }
+        if (android) {
+            val androidMain by getting {
+                dependencies {
+                    implementation("androidx.activity:activity-compose:1.10.1")
+                    implementation("androidx.documentfile:documentfile:1.1.0")
+                    implementation("androidx.core:core-ktx:1.16.0")
+                    implementation("net.java.dev.jna:jna:5.17.0@aar")
+                }
             }
         }
         val desktopTest by getting {
@@ -66,5 +81,39 @@ compose.desktop {
             }
         }
         buildTypes.release.proguard { isEnabled.set(false) }
+    }
+}
+
+if (android) {
+    extensions.configure<com.android.build.api.dsl.ApplicationExtension>("android") {
+        namespace = "studio.yukkuri"
+        compileSdk = 36
+        defaultConfig {
+            applicationId = "studio.yukkuri"
+            minSdk = 26
+            targetSdk = 36
+            versionCode = (findProperty("yk.versionCode") as String?)?.toInt() ?: 1
+            versionName = appVersion
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
+        signingConfigs {
+            create("release") {
+                storeFile = rootProject.file("android-release.jks")
+                storePassword = "yukkuri-studio"
+                keyAlias = "yukkuri"
+                keyPassword = "yukkuri-studio"
+            }
+        }
+        buildTypes {
+            getByName("release") {
+                isMinifyEnabled = false
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        compileOptions {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
+        }
+        packaging { jniLibs { useLegacyPackaging = true } }
     }
 }
