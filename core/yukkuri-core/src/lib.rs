@@ -1,0 +1,47 @@
+//! Yukkuri Studio core: everything except the UI.
+
+pub mod ai;
+pub mod audio;
+pub mod engine;
+pub mod export;
+pub mod ffi;
+pub mod kana;
+pub mod model;
+pub mod playback;
+pub mod render;
+pub mod script;
+pub mod voice;
+
+use std::path::PathBuf;
+
+/// Directories searched for bundled resources (fonts, ffmpeg, assets).
+pub fn resource_dirs() -> Vec<PathBuf> {
+    let mut v = vec![];
+    if let Ok(d) = std::env::var("YK_RESOURCES") {
+        v.push(PathBuf::from(d));
+    }
+    if let Ok(d) = std::env::var("COMPOSE_RESOURCES_DIR") {
+        v.push(PathBuf::from(d));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            v.push(d.to_path_buf());
+            v.push(d.join("resources"));
+            v.push(d.join("app").join("resources"));
+            if let Some(p) = d.parent() {
+                v.push(p.join("app").join("resources"));
+            }
+        }
+    }
+    v
+}
+
+pub fn default_data_dir() -> PathBuf {
+    if let Ok(a) = std::env::var("APPDATA") {
+        return PathBuf::from(a).join("YukkuriStudio");
+    }
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h).join(".yukkuri-studio");
+    }
+    std::env::temp_dir().join("yukkuri-studio")
+}

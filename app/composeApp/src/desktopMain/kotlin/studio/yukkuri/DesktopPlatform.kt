@@ -1,0 +1,132 @@
+package studio.yukkuri
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
+import studio.yukkuri.data.NativeCore
+import studio.yukkuri.data.PlatformApi
+import java.awt.Desktop
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.UIManager
+
+private interface YkLib : Library {
+    fun yk_init(dataDir: String): Int
+    fun yk_call(json: String): Pointer
+    fun yk_free(p: Pointer)
+    fun yk_render(t: Double, w: Int, h: Int, out: ByteArray): Int
+}
+
+/** Locates yukkuri_core.dll next to the app (jpackage resources dir) or via YK_CORE_LIB. */
+object DesktopCore : NativeCore {
+    private val lib: YkLib by lazy {
+        val resDir = System.getProperty("compose.application.resources.dir")
+        val candidates = listOfNotNull(
+            System.getenv("YK_CORE_LIB"),
+            resDir?.let { File(it, System.mapLibraryName("yukkuri_core")).path },
+            File(System.mapLibraryName("yukkuri_core")).absolutePath,
+            File("../core/target/release/" + System.mapLibraryName("yukkuri_core")).absolutePath,
+            File("../../core/target/release/" + System.mapLibraryName("yukkuri_core")).absolutePath,
+        )
+        val path = candidates.firstOrNull { File(it).exists() } ?: error("yukkuri_core が見つかりません: $candidates")
+        System.setProperty("jna.encoding", "UTF-8")
+        resDir?.let { if (System.getenv("YK_RESOURCES") == null) System.setProperty("yk.resources", it) }
+        Native.load(path, YkLib::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"))
+    }
+
+    override fun init(dataDir: String) {
+        lib.yk_init(dataDir)
+    }
+
+    override fun call(json: String): String {
+        val p = lib.yk_call(json)
+        return try {
+            p.getString(0, "UTF-8")
+        } finally {
+            lib.yk_free(p)
+        }
+    }
+
+    override fun render(t: Double, w: Int, h: Int, out: ByteArray): Int = lib.yk_render(t, w, h, out)
+}
+
+object DesktopPlatform : PlatformApi {
+    init {
+        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+    }
+
+    override val isDesktop = true
+    override val core: NativeCore = DesktopCore
+
+    override fun dataDir(): String {
+        val base = System.getenv("APPDATA") ?: (System.getProperty("user.home") + "/.config")
+        return File(base, "YukkuriStudio").apply { mkdirs() }.path
+    }
+
+    override fun pickOpen(title: String, extensions: List<String>): String? {
+        val d = FileDialog(null as Frame?, title, FileDialog.LOAD)
+        d.setFilenameFilter { _, name -> extensions.any { name.lowercase().endsWith(".$it") } }
+        if (System.getProperty("os.name").lowercase().contains("win")) d.file = extensions.joinToString(";") { "*.$it" }
+        d.isVisible = true
+        return d.file?.let { File(d.directory, it).path }
+    }
+
+    override fun pickSave(title: String, defaultName: String, extension: String): String? {
+        val d = FileDialog(null as Frame?, title, FileDialog.SAVE)
+        d.file = defaultName
+        d.isVisible = true
+        val f = d.file ?: return null
+        val path = File(d.directory, f).path
+        return if (path.lowercase().endsWith(".$extension")) path else "$path.$extension"
+    }
+
+    override fun pickDirectory(title: String): String? {
+        val c = JFileChooser().apply {
+            dialogTitle = title
+            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+        }
+        return if (c.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) c.selectedFile.path else null
+    }
+
+    override fun reveal(path: String) {
+        val f = File(path)
+        runCatching {
+            if (System.getProperty("os.name").lowercase().contains("win")) {
+                Runtime.getRuntime().exec(arrayOf("explorer.exe", "/select,", f.absolutePath))
+            } else {
+                Desktop.getDesktop().open(if (f.isDirectory) f else f.parentFile)
+            }
+        }
+    }
+
+    override fun rgbaToImage(bytes: ByteArray, w: Int, h: Int): ImageBitmap {
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
+    }
+
+    override fun loadImage(path: String): ImageBitmap? = runCatching {
+        Image.makeFromEncoded(File(path).readBytes()).toComposeImageBitmapCompat()
+    }.getOrNull()
+
+    override fun now(): Long = System.currentTimeMillis()
+
+    fun appIcon(): Painter? = runCatching {
+        val stream = DesktopPlatform::class.java.getResourceAsStream("/icon.png") ?: return null
+        BitmapPainter(Image.makeFromEncoded(stream.readBytes()).toComposeImageBitmapCompat())
+    }.getOrNull()
+}
+
+private fun Image.toComposeImageBitmapCompat(): ImageBitmap = Bitmap.makeFromImage(this).asComposeImageBitmap()

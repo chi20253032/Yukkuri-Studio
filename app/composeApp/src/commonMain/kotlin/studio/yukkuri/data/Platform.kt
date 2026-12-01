@@ -1,0 +1,26 @@
+package studio.yukkuri.data
+
+import androidx.compose.ui.graphics.ImageBitmap
+
+/** Native Rust core (yukkuri-core) — C ABI loaded with JNA on every platform. */
+interface NativeCore {
+    fun init(dataDir: String)
+    fun call(json: String): String
+    fun render(t: Double, w: Int, h: Int, out: ByteArray): Int
+}
+
+/** Platform services the UI needs (file pickers etc). */
+interface PlatformApi {
+    val isDesktop: Boolean
+    val core: NativeCore
+    fun dataDir(): String
+    fun pickOpen(title: String, extensions: List<String>): String?
+    fun pickSave(title: String, defaultName: String, extension: String): String?
+    fun pickDirectory(title: String): String?
+    fun reveal(path: String)
+    fun rgbaToImage(bytes: ByteArray, w: Int, h: Int): ImageBitmap
+    fun loadImage(path: String): ImageBitmap?
+    fun now(): Long
+}
+
+expect fun platform(): PlatformApi

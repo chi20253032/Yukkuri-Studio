@@ -1,0 +1,153 @@
+name: windows
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_VERSION: "1.0.0"
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: core }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: cargo test
+        working-directory: core
+        run: cargo test --all 2>&1 | tee ../rust-test.log; exit ${PIPESTATUS[0]}
+      - name: E2E render (YKScript -> MP4)
+        working-directory: core
+        run: |
+          cargo run --release -p yukkuri-cli -- render ../samples/quantum.ykscript -o ../e2e/out.mp4 --width 1280 --height 720 --fps 30
+          ffprobe -v error -show_entries stream=codec_name,width,height -of csv ../e2e/out.mp4 | tee ../e2e/probe.txt
+          grep -q "h264,1280,720" ../e2e/probe.txt
+          grep -q aac ../e2e/probe.txt
+          test -s ../e2e/out.srt && test -s ../e2e/out.chapters.txt
+      - name: Report errors as annotations
+        if: failure()
+        run: grep -E "error|panicked|FAILED" rust-test.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done || true
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: core }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14.3" }
+
+      - name: Build Rust core (DLL)
+        shell: bash
+        working-directory: core
+        run: |
+          cargo build --release -p yukkuri-core 2>&1 | tee ../rust-build.log; test ${PIPESTATUS[0]} -eq 0
+          cargo test --release -p yukkuri-core 2>&1 | tee -a ../rust-build.log; test ${PIPESTATUS[0]} -eq 0
+
+      - name: Build BouyomiChan plugin + bridge
+        shell: pwsh
+        working-directory: plugins/bouyomi
+        run: |
+          $ref = ""
+          try {
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "https://chi.usamimi.info/Program/Application/BouyomiChan/archive/BouyomiChan_0_1_11_0_Beta21.zip" -OutFile bc.zip
+            Expand-Archive bc.zip -DestinationPath bc -Force
+            $exe = Get-ChildItem bc -Recurse -Filter BouyomiChan.exe | Select-Object -First 1
+            if ($exe) { $ref = $exe.FullName; Write-Host "referencing $ref" }
+          } catch { Write-Host "BouyomiChan download failed, using stub: $_" }
+          ./build.ps1 -Out out -BouyomiExe $ref *>&1 | Tee-Object -FilePath ../../plugin-build.log
+
+      - name: Gather resources (DLL, ffmpeg, fonts, plugin)
+        shell: pwsh
+        run: |
+          $res = "app/composeApp/resources"
+          New-Item -ItemType Directory -Force "$res/windows/bouyomi", "$res/common/fonts" | Out-Null
+          Copy-Item core/target/release/yukkuri_core.dll "$res/windows/"
+          Copy-Item plugins/bouyomi/out/* "$res/windows/bouyomi/"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip" -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ff -Force
+          $ff = Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          Copy-Item $ff.FullName "$res/windows/ffmpeg.exe"
+          Copy-Item (Join-Path $ff.Directory.Parent.FullName "LICENSE.txt") "$res/windows/FFMPEG-LICENSE.txt" -ErrorAction SilentlyContinue
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/google/fonts/raw/main/ofl/mplusrounded1c/MPLUSRounded1c-ExtraBold.ttf" -OutFile "$res/common/fonts/MPLUSRounded1c-ExtraBold.ttf"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/google/fonts/raw/main/ofl/mplusrounded1c/OFL.txt" -OutFile "$res/common/fonts/OFL.txt"
+          Get-ChildItem -Recurse $res | Select-Object FullName, Length
+
+      - name: Desktop tests (model, FFI, UI)
+        shell: bash
+        working-directory: app
+        env:
+          YK_CORE_LIB: ${{ github.workspace }}\core\target\release\yukkuri_core.dll
+        run: gradle :composeApp:desktopTest --stacktrace 2>&1 | tee ../gradle-test.log; test ${PIPESTATUS[0]} -eq 0
+
+      - name: Package installers (exe + msi)
+        shell: bash
+        working-directory: app
+        run: gradle :composeApp:packageReleaseDistributionForCurrentOS -Pyk.version=${{ env.APP_VERSION }} --stacktrace 2>&1 | tee ../gradle-package.log; test ${PIPESTATUS[0]} -eq 0
+
+      - name: Install (msi, silent) and launch smoke test
+        shell: pwsh
+        run: |
+          $bin = "app/composeApp/build/compose/binaries/main-release"
+          $exe = Get-ChildItem "$bin/exe" -Filter *.exe | Select-Object -First 1
+          $msi = Get-ChildItem "$bin/msi" -Filter *.msi | Select-Object -First 1
+          Copy-Item $exe.FullName "YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe"
+          Copy-Item $msi.FullName "YukkuriStudio-${{ env.APP_VERSION }}.msi"
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$($msi.FullName)`" /qn /l*v msi.log" -Wait -PassThru
+          Write-Host "msiexec exit $($p.ExitCode)"
+          $app = Get-ChildItem "C:\Program Files\YukkuriStudio" -Recurse -Filter YukkuriStudio.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $app) { Get-Content msi.log -Tail 60; throw "installed app not found" }
+          Get-ChildItem (Join-Path $app.Directory.FullName "app/resources") -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+          $proc = Start-Process $app.FullName -PassThru
+          Start-Sleep -Seconds 25
+          if ($proc.HasExited) { throw "app exited early with code $($proc.ExitCode)" }
+          Write-Host "app is running (pid $($proc.Id))"
+          Stop-Process -Id $proc.Id -Force
+          $cfg = Join-Path $env:APPDATA "YukkuriStudio"
+          if (Test-Path $cfg) { Get-ChildItem $cfg | Format-Table | Out-String | Write-Host }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YukkuriStudio-windows
+          path: |
+            YukkuriStudio-Setup-*.exe
+            YukkuriStudio-*.msi
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: Yukkuri Studio ${{ env.APP_VERSION }} (Windows build ${{ github.run_number }})
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            YukkuriStudio-Setup-*.exe
+            YukkuriStudio-*.msi
+          body: |
+            Windows インストーラー: YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe
+            commit ${{ github.sha }}
+
+      - name: Report errors as annotations
+        if: failure()
+        shell: bash
+        run: |
+          for f in rust-build.log plugin-build.log gradle-test.log gradle-package.log; do
+            [ -f "$f" ] || continue
+            grep -E "^e: |error|Error|FAILED|What went wrong|Exception|failed" "$f" | grep -v "warning" | head -40 | while IFS= read -r l; do echo "::error title=$f::${l:0:900}"; done
+          done
+          find app/composeApp/build/test-results -name "*.xml" -exec grep -l "<failure" {} \; 2>/dev/null | head -5 | while read x; do grep -A3 "<failure" "$x" | head -8 | tr '\n' ' ' | cut -c1-900 | sed 's/^/::error title=junit::/'; echo; done

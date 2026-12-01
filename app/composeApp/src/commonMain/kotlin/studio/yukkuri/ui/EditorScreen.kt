@@ -1,0 +1,317 @@
+package studio.yukkuri.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import studio.yukkuri.data.*
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun EditorScreen(state: AppState, onSettings: () -> Unit) {
+    val p = state.project ?: return
+    var showExport by remember { mutableStateOf(false) }
+    var showScript by remember { mutableStateOf(false) }
+    var showProject by remember { mutableStateOf(false) }
+    var showReplace by remember { mutableStateOf(false) }
+    var editCharacter by remember { mutableStateOf<Character?>(null) }
+
+    Scaffold(
+        modifier = Modifier.onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            val ctrl = e.isCtrlPressed || e.isMetaPressed
+            when {
+                ctrl && e.key == Key.Z && !e.isShiftPressed -> { state.undo(); true }
+                ctrl && (e.key == Key.Y || (e.key == Key.Z && e.isShiftPressed)) -> { state.redo(); true }
+                ctrl && e.key == Key.S -> { state.save(e.isShiftPressed); true }
+                ctrl && e.key == Key.E -> { showExport = true; true }
+                ctrl && e.key == Key.H -> { showReplace = true; true }
+                ctrl && e.key == Key.Delete -> { state.deleteSelected(); true }
+                e.key == Key.F5 || (ctrl && e.key == Key.Spacebar) -> { state.togglePlay(); true }
+                else -> false
+            }
+        },
+        topBar = {
+            TopAppBar(
+                navigationIcon = { IconButton(onClick = { state.goHome() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "ホーム") } },
+                title = {
+                    Column {
+                        Text(p.name + if (state.dirty) " •" else "", style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${p.settings.width}×${p.settings.height} ${p.settings.fps}fps ・ ${formatTime(p.duration)} ・ ${p.lines.size} セリフ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                actions = {
+                    state.busy?.let {
+                        LoadingIndicator(Modifier.size(32.dp))
+                        Text(it, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 8.dp))
+                    }
+                    IconButton(onClick = { state.undo() }, enabled = state.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
+                    IconButton(onClick = { state.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直す") }
+                    IconButton(onClick = { showReplace = true }) { Icon(Icons.Filled.FindReplace, "置換") }
+                    IconButton(onClick = { showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
+                    IconButton(onClick = { showProject = true }) { Icon(Icons.Filled.Tune, "動画設定") }
+                    IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
+                    IconButton(onClick = { state.save() }) { Icon(Icons.Filled.Save, "保存") }
+                    FilledTonalIconToggleButton(checked = state.aiOpen, onCheckedChange = { state.aiOpen = it }) {
+                        Icon(Icons.Filled.AutoAwesome, "AIと作る")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { showExport = true }, shapes = ButtonDefaults.shapes()) {
+                        Icon(Icons.Filled.Movie, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("書き出し")
+                    }
+                    Spacer(Modifier.width(12.dp))
+                },
+            )
+        },
+        bottomBar = { InputBar(state) },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                AssetPanel(state, onEditCharacter = { editCharacter = it }, modifier = Modifier.width(250.dp).fillMaxHeight())
+                PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
+                AnimatedVisibility(state.aiOpen, enter = expandHorizontally(), exit = shrinkHorizontally()) {
+                    AiPanel(state, Modifier.width(400.dp).fillMaxHeight())
+                }
+                AnimatedVisibility(!state.aiOpen) {
+                    Inspector(state, Modifier.width(320.dp).fillMaxHeight())
+                }
+            }
+            Timeline(state, Modifier.fillMaxWidth().height(230.dp))
+        }
+    }
+    if (showExport) ExportDialog(state) { showExport = false }
+    if (showScript) ScriptDialog(state) { showScript = false }
+    if (showProject) ProjectSettingsDialog(state) { showProject = false }
+    if (showReplace) ReplaceDialog(state) { showReplace = false }
+    editCharacter?.let { c -> CharacterDialog(state, c) { editCharacter = null } }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PreviewPane(state: AppState, modifier: Modifier) {
+    val p = state.project ?: return
+    LaunchedEffect(p) { state.requestFrame() }
+    Column(modifier.padding(12.dp)) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            val img = state.preview
+            if (img != null) {
+                Image(img, "プレビュー", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            } else {
+                LoadingIndicator()
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HorizontalFloatingToolbar(expanded = true) {
+                IconButton(onClick = { state.seek(0.0) }) { Icon(Icons.Filled.SkipPrevious, "先頭") }
+                IconButton(onClick = { state.seek(state.time - 1.0 / p.settings.fps) }) { Icon(Icons.Filled.FastRewind, "前のフレーム") }
+                FilledIconButton(onClick = { state.togglePlay() }, shapes = IconButtonDefaults.shapes()) {
+                    Icon(if (state.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "再生/停止")
+                }
+                IconButton(onClick = { state.seek(state.time + 1.0 / p.settings.fps) }) { Icon(Icons.Filled.FastForward, "次のフレーム") }
+                IconButton(onClick = { state.seek(p.duration) }) { Icon(Icons.Filled.SkipNext, "末尾") }
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(formatTime(state.time), style = MaterialTheme.typography.titleMedium)
+            Slider(
+                value = state.time.toFloat(),
+                onValueChange = { state.seek(it.toDouble()) },
+                valueRange = 0f..(p.duration.toFloat().coerceAtLeast(0.1f)),
+                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+            )
+            Text(formatTime(p.duration), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, modifier: Modifier) {
+    val p = state.project ?: return
+    Surface(modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(12.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("キャラクター", style = MaterialTheme.typography.titleSmall)
+            p.characters.forEach { c ->
+                ListItem(
+                    headlineContent = { Text(c.name) },
+                    supportingContent = { Text("${c.voice.engine.label} / ${c.voice.voice}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingContent = {
+                        Box(Modifier.size(36.dp).clip(MaterialShapes.Circle.toShape()).background(Color(c.outline.r, c.outline.g, c.outline.b)), contentAlignment = Alignment.Center) {
+                            Text(c.name.take(1), color = Color.White)
+                        }
+                    },
+                    trailingContent = { IconButton(onClick = { onEditCharacter(c) }) { Icon(Icons.Filled.Edit, "編集") } },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)),
+                )
+            }
+            TextButton(onClick = {
+                val n = p.characters.size + 1
+                onEditCharacter(Character(id = "chara$n", name = "キャラ$n", side = Side.Center))
+            }) {
+                Icon(Icons.Filled.PersonAdd, null)
+                Spacer(Modifier.width(8.dp))
+                Text("キャラクターを追加")
+            }
+            HorizontalDivider()
+            Text("素材を追加（再生位置に配置）", style = MaterialTheme.typography.titleSmall)
+            AddButton(Icons.Filled.Title, "テロップ") {
+                state.addItem(state.newItemAt(ItemKind.Telop("テロップ"), Layers.TELOP).copy(animIn = Anim.Pop))
+            }
+            AddButton(Icons.Filled.Image, "画像") {
+                state.platform.pickOpen("画像を選択", listOf("png", "jpg", "jpeg", "webp"))?.let {
+                    state.addItem(state.newItemAt(ItemKind.Image(it), Layers.IMAGE, 5.0))
+                }
+            }
+            AddButton(Icons.Filled.Wallpaper, "背景画像") {
+                state.platform.pickOpen("背景画像を選択", listOf("png", "jpg", "jpeg", "webp"))?.let {
+                    state.addItem(state.newItemAt(ItemKind.Bg(Background.Image(it)), Layers.BACKGROUND, 1.0).copy(animIn = Anim.None, animOut = Anim.None))
+                }
+            }
+            AddButton(Icons.Filled.MusicNote, "BGM") {
+                state.platform.pickOpen("BGM を選択", listOf("mp3", "wav", "ogg", "m4a", "flac"))?.let {
+                    state.addItem(state.newItemAt(ItemKind.Bgm(it), Layers.BGM, 1.0))
+                }
+            }
+            AddButton(Icons.Filled.GraphicEq, "効果音") {
+                state.platform.pickOpen("効果音を選択", listOf("mp3", "wav", "ogg", "m4a", "flac"))?.let {
+                    state.addItem(state.newItemAt(ItemKind.Se(it), Layers.SE, 1.0))
+                }
+            }
+            AddButton(Icons.Filled.ViewCarousel, "シーン（章）") {
+                state.addItem(state.newItemAt(ItemKind.Scene("新しいシーン"), Layers.SCENE, 2.2).copy(animIn = Anim.None, animOut = Anim.None))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    FilledTonalButton(onClick = onClick, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+        Icon(icon, null, Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, Modifier.weight(1f))
+        Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+    }
+}
+
+/** YMM4-style bottom input bar: pick speaker + expression, type, Enter to add. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun InputBar(state: AppState) {
+    val p = state.project ?: return
+    var text by remember { mutableStateOf("") }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                p.characters.forEachIndexed { i, c ->
+                    ToggleButton(
+                        checked = state.inputCharacter == c.id,
+                        onCheckedChange = { state.inputCharacter = c.id },
+                        shapes = when {
+                            p.characters.size == 1 -> ToggleButtonDefaults.shapes()
+                            i == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            i == p.characters.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        },
+                    ) { Text(c.name) }
+                }
+            }
+            var exprMenu by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { exprMenu = true }) {
+                    Icon(Icons.Filled.EmojiEmotions, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(state.inputExpression.label)
+                }
+                DropdownMenu(exprMenu, onDismissRequest = { exprMenu = false }) {
+                    Expression.entries.forEach { e ->
+                        DropdownMenuItem(text = { Text(e.label) }, onClick = {
+                            state.inputExpression = e
+                            exprMenu = false
+                        })
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("セリフを入力して Enter（{漢字|よみ} で読み指定、Tab で話者切替）") },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { e ->
+                    if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when {
+                        e.key == Key.Enter || e.key == Key.NumPadEnter -> {
+                            if (text.isNotBlank()) {
+                                state.addLine(text.trim())
+                                text = ""
+                            }
+                            true
+                        }
+                        e.key == Key.Tab -> {
+                            val idx = p.characters.indexOfFirst { it.id == state.inputCharacter }
+                            val n = p.characters.size.coerceAtLeast(1)
+                            val next = if (e.isShiftPressed) (idx - 1 + n) % n else (idx + 1) % n
+                            p.characters.getOrNull(next)?.let { state.inputCharacter = it.id }
+                            true
+                        }
+                        (e.isCtrlPressed || e.isAltPressed) && e.key in digitKeys -> {
+                            p.characters.getOrNull(digitKeys.indexOf(e.key))?.let { state.inputCharacter = it.id }
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            )
+            IconButton(onClick = { if (text.isNotBlank()) state.previewVoice(text) }) { Icon(Icons.Filled.Hearing, "試聴") }
+            Button(
+                onClick = {
+                    if (text.isNotBlank()) {
+                        state.addLine(text.trim())
+                        text = ""
+                    }
+                },
+                shapes = ButtonDefaults.shapes(),
+                enabled = text.isNotBlank(),
+            ) {
+                Icon(Icons.Filled.Add, null)
+                Spacer(Modifier.width(6.dp))
+                Text("追加")
+            }
+        }
+    }
+}
+
+private val digitKeys = listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine)

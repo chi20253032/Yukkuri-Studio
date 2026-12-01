@@ -1,0 +1,767 @@
+//! Application state and JSON command dispatcher used by the FFI layer (and the CLI).
+
+use crate::ai::{self, AiConfig, ChatMessage};
+use crate::audio::{self, Clip};
+use crate::export::{self, ExportOptions};
+use crate::kana;
+use crate::model::*;
+use crate::playback::Player;
+use crate::render::{FrameContext, Renderer};
+use crate::script;
+use crate::voice::{self, EngineConfig, Voiced};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct RecentEntry {
+    pub path: String,
+    pub name: String,
+    pub modified: u64,
+    pub duration: f64,
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub engines: EngineConfig,
+    pub ai: AiConfig,
+    pub user_dict: BTreeMap<String, String>,
+    pub recent: Vec<RecentEntry>,
+    pub theme: String,
+    pub autosave_seconds: u32,
+    pub default_encoder: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        AppConfig {
+            engines: EngineConfig::default(),
+            ai: AiConfig::default(),
+            user_dict: BTreeMap::new(),
+            recent: vec![],
+            theme: "system".into(),
+            autosave_seconds: 60,
+            default_encoder: "libx264".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ExportStatus {
+    pub running: bool,
+    pub done: u64,
+    pub total: u64,
+    pub error: Option<String>,
+    pub finished_path: Option<String>,
+}
+
+struct Cached {
+    key: String,
+    voiced: Voiced,
+}
+
+pub struct Engine {
+    pub project: Project,
+    pub path: Option<String>,
+    pub dirty: bool,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    voices: HashMap<String, Cached>,
+    pub config: AppConfig,
+    data_dir: PathBuf,
+    pub renderer: Arc<Renderer>,
+    export: Arc<Mutex<ExportStatus>>,
+    cancel: Arc<AtomicBool>,
+    player: Player,
+    mix_cache: Option<(u64, Arc<(Vec<f32>, Vec<f32>)>)>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn voice_key(p: &Project, line: &Line) -> String {
+    let ch = p.character(&line.character);
+    format!(
+        "{}|{:?}|{:?}|{:?}|{:?}|{}",
+        line.text,
+        line.reading,
+        line.speed,
+        line.pitch,
+        ch.map(|c| (&c.voice.engine, &c.voice.voice, c.voice.speed, c.voice.pitch)),
+        kana::to_reading(line.reading.as_deref().unwrap_or(&line.text))
+    )
+}
+
+pub fn template(name: &str) -> Project {
+    let mut p = Project::new("新しいプロジェクト");
+    match name {
+        "short" => {
+            p.name = "ショート動画".into();
+            p.settings.width = 1080;
+            p.settings.height = 1920;
+            p.settings.subtitle.max_chars = 14;
+            p.settings.subtitle.size = 0.04;
+            for c in p.characters.iter_mut() {
+                c.scale = 0.26;
+            }
+        }
+        "game" => {
+            p.name = "ゲーム実況".into();
+            p.settings.background = Background::Color { color: Rgba(0, 177, 64, 255) };
+            for c in p.characters.iter_mut() {
+                c.scale = 0.3;
+            }
+        }
+        "chat" => {
+            p.name = "雑談".into();
+            p.settings.background = Background::Gradient { top: Rgba(255, 200, 220, 255), bottom: Rgba(190, 150, 240, 255) };
+        }
+        _ => {
+            p.name = "解説動画".into();
+        }
+    }
+    p
+}
+
+impl Engine {
+    pub fn new(data_dir: PathBuf) -> Engine {
+        let config: AppConfig = std::fs::read_to_string(data_dir.join("config.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        kana::set_user_dict(config.user_dict.clone());
+        Engine {
+            project: template("explainer"),
+            path: None,
+            dirty: false,
+            undo: vec![],
+            redo: vec![],
+            voices: HashMap::new(),
+            config,
+            data_dir,
+            renderer: Arc::new(Renderer::new()),
+            export: Arc::new(Mutex::new(ExportStatus::default())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            player: Player::new(),
+            mix_cache: None,
+        }
+    }
+
+    fn save_config(&self) {
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        let _ = std::fs::write(self.data_dir.join("config.json"), serde_json::to_string_pretty(&self.config).unwrap());
+    }
+
+    fn checkpoint(&mut self) {
+        self.undo.push(self.project.clone());
+        if self.undo.len() > 500 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty = true;
+        self.mix_cache = None;
+    }
+
+    pub fn voices(&self) -> HashMap<String, Voiced> {
+        self.voices.iter().map(|(k, v)| (k.clone(), v.voiced.clone())).collect()
+    }
+
+    /// Synthesize every line whose voice is missing or stale, then re-time the project.
+    pub fn synth_all(&mut self) -> Vec<String> {
+        let mut warnings = vec![];
+        let jobs: Vec<(String, String, Line)> = self
+            .project
+            .items
+            .iter()
+            .filter_map(|i| i.as_line().map(|l| (i.id.clone(), voice_key(&self.project, l), l.clone())))
+            .filter(|(id, key, _)| self.voices.get(id).is_none_or(|c| &c.key != key))
+            .collect();
+        let cfg = self.config.engines.clone();
+        let proj = self.project.clone();
+        use rayon::prelude::*;
+        let results: Vec<(String, String, Result<Voiced, String>)> = jobs
+            .into_par_iter()
+            .map(|(id, key, line)| {
+                let ch = proj.character(&line.character).cloned().unwrap_or_else(Character::preset_a);
+                (id, key, voice::synth_line(&cfg, &ch, &line))
+            })
+            .collect();
+        let mut fell_back = false;
+        for (id, key, r) in results {
+            match r {
+                Ok(v) => {
+                    if v.engine == VoiceEngineKind::Builtin {
+                        let ch = self.project.item(&id).and_then(|i| i.as_line()).and_then(|l| self.project.character(&l.character));
+                        if ch.is_some_and(|c| c.voice.engine != VoiceEngineKind::Builtin) {
+                            fell_back = true;
+                        }
+                    }
+                    self.voices.insert(id, Cached { key, voiced: v });
+                }
+                Err(e) => warnings.push(e),
+            }
+        }
+        if fell_back {
+            warnings.push("棒読みちゃん/VOICEVOX に接続できなかったため、一部のセリフは内蔵音声で仮合成しました。".into());
+        }
+        let ids: std::collections::HashSet<String> = self.project.items.iter().map(|i| i.id.clone()).collect();
+        self.voices.retain(|k, _| ids.contains(k));
+        let durations: HashMap<String, f64> = self.voices.iter().map(|(k, v)| (k.clone(), v.voiced.clip.duration())).collect();
+        let before = self.project.clone();
+        script::relayout(&mut self.project, &durations);
+        if before != self.project {
+            self.mix_cache = None;
+        }
+        warnings
+    }
+
+    fn mix(&mut self) -> Arc<(Vec<f32>, Vec<f32>)> {
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            serde_json::to_string(&self.project).unwrap().hash(&mut h);
+            let mut ids: Vec<&String> = self.voices.keys().collect();
+            ids.sort();
+            for i in ids {
+                i.hash(&mut h);
+                self.voices[i].key.hash(&mut h);
+            }
+            h.finish()
+        };
+        if let Some((k, m)) = &self.mix_cache {
+            if *k == key {
+                return m.clone();
+            }
+        }
+        let clips: HashMap<String, Clip> = self.voices.iter().map(|(k, v)| (k.clone(), v.voiced.clip.clone())).collect();
+        let ext = export::load_external_audio(&self.project);
+        let m = Arc::new(audio::mix_project(&self.project, &clips, &ext, true));
+        self.mix_cache = Some((key, m.clone()));
+        m
+    }
+
+    pub fn render_rgba(&self, t: f64, w: u32, h: u32) -> Vec<u8> {
+        let voices = self.voices();
+        let pm = self.renderer.render(&FrameContext { project: &self.project, voices: &voices }, t, w, h);
+        crate::render::to_rgba(&pm)
+    }
+
+    fn add_recent(&mut self, path: &str) {
+        let entry = RecentEntry { path: path.into(), name: self.project.name.clone(), modified: now(), duration: self.project.duration(), thumbnail: None };
+        self.config.recent.retain(|r| r.path != path);
+        self.config.recent.insert(0, entry);
+        self.config.recent.truncate(30);
+        // thumbnail
+        let thumb_dir = self.data_dir.join("thumbs");
+        let _ = std::fs::create_dir_all(&thumb_dir);
+        let t = self.project.lines().first().map(|i| i.start + 0.3).unwrap_or(0.0);
+        let rgba = self.render_rgba(t, 384, (384 * self.project.settings.height / self.project.settings.width.max(1)).max(2));
+        let h = rgba.len() as u32 / 4 / 384;
+        if let Some(img) = image::RgbaImage::from_raw(384, h, rgba) {
+            let tp = thumb_dir.join(format!("{}.png", self.project.id));
+            if img.save(&tp).is_ok() {
+                self.config.recent[0].thumbnail = Some(tp.to_string_lossy().into());
+            }
+        }
+        self.save_config();
+    }
+
+    pub fn save(&mut self, path: &str) -> Result<(), String> {
+        let json = serde_json::to_vec_pretty(&self.project).map_err(|e| e.to_string())?;
+        let tmp = format!("{path}.tmp");
+        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        self.path = Some(path.into());
+        self.dirty = false;
+        self.add_recent(path);
+        Ok(())
+    }
+
+    pub fn open(&mut self, path: &str) -> Result<(), String> {
+        let s = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let p: Project = if path.ends_with(".ykscript") || path.ends_with(".yks") {
+            script::parse(&s).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?
+        } else {
+            serde_json::from_str(&s).map_err(|e| format!("プロジェクトファイルを読めません: {e}"))?
+        };
+        self.project = p;
+        self.path = if path.ends_with(".ykproj") { Some(path.into()) } else { None };
+        self.undo.clear();
+        self.redo.clear();
+        self.voices.clear();
+        self.dirty = false;
+        self.mix_cache = None;
+        if self.path.is_some() {
+            self.add_recent(path);
+        }
+        Ok(())
+    }
+
+    fn autosave(&self) {
+        let d = self.data_dir.join("autosave");
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join(format!("{}.ykproj", self.project.id)), serde_json::to_vec(&self.project).unwrap_or_default());
+    }
+
+    fn state(&self) -> Value {
+        json!({
+            "project": self.project,
+            "path": self.path,
+            "dirty": self.dirty,
+            "can_undo": !self.undo.is_empty(),
+            "can_redo": !self.redo.is_empty(),
+            "duration": self.project.duration(),
+            "voiced": self.voices.keys().collect::<Vec<_>>(),
+        })
+    }
+
+    /// Dispatch one JSON command.
+    pub fn handle(&mut self, cmd: &Value) -> Result<Value, String> {
+        let c = cmd["cmd"].as_str().ok_or("cmd がありません")?;
+        let s = |k: &str| cmd[k].as_str().map(String::from);
+        match c {
+            "version" => Ok(json!({"version": env!("CARGO_PKG_VERSION"), "dictionary": kana::has_dictionary(), "font": self.renderer.fonts.main.is_some(), "ffmpeg": export::find_ffmpeg().map(|p| p.to_string_lossy().to_string()), "playback": self.player.available()})),
+            "get_config" => Ok(serde_json::to_value(&self.config).unwrap()),
+            "set_config" => {
+                let mut cfg: AppConfig = serde_json::from_value(cmd["config"].clone()).map_err(|e| e.to_string())?;
+                cfg.recent = self.config.recent.clone();
+                if cfg.user_dict != self.config.user_dict {
+                    kana::set_user_dict(cfg.user_dict.clone());
+                    self.voices.clear();
+                }
+                if cfg.engines != self.config.engines {
+                    self.voices.clear();
+                }
+                self.config = cfg;
+                self.save_config();
+                Ok(json!({}))
+            }
+            "recent" => {
+                self.config.recent.retain(|r| std::path::Path::new(&r.path).exists());
+                Ok(json!({"recent": self.config.recent}))
+            }
+            "remove_recent" => {
+                let p = s("path").unwrap_or_default();
+                self.config.recent.retain(|r| r.path != p);
+                self.save_config();
+                Ok(json!({}))
+            }
+            "new_project" => {
+                self.project = template(&s("template").unwrap_or_default());
+                if let Some(n) = s("name") {
+                    if !n.trim().is_empty() {
+                        self.project.name = n;
+                    }
+                }
+                self.path = None;
+                self.undo.clear();
+                self.redo.clear();
+                self.voices.clear();
+                self.dirty = false;
+                self.mix_cache = None;
+                Ok(self.state())
+            }
+            "open" => {
+                self.open(&s("path").ok_or("path が必要です")?)?;
+                Ok(self.state())
+            }
+            "save" => {
+                let path = s("path").or(self.path.clone()).ok_or("保存先が指定されていません")?;
+                self.save(&path)?;
+                Ok(self.state())
+            }
+            "autosave" => {
+                self.autosave();
+                Ok(json!({}))
+            }
+            "state" | "get_project" => Ok(self.state()),
+            "set_project" => {
+                let p: Project = serde_json::from_value(cmd["project"].clone()).map_err(|e| e.to_string())?;
+                self.checkpoint();
+                self.project = p;
+                Ok(self.state())
+            }
+            "add_line" => {
+                let text = s("text").ok_or("text が必要です")?;
+                if text.trim().is_empty() {
+                    return Err("セリフが空です".into());
+                }
+                let ch_id = s("character").unwrap_or_else(|| self.project.characters.first().map(|c| c.id.clone()).unwrap_or_default());
+                let ch = self.project.character(&ch_id).cloned().ok_or("キャラクターが見つかりません")?;
+                let expression = s("expression").and_then(|e| Expression::parse(&e)).unwrap_or_default();
+                let line = Line { character: ch.id.clone(), text: text.clone(), reading: None, expression, speed: cmd["speed"].as_u64().map(|v| v as u32), pitch: cmd["pitch"].as_u64().map(|v| v as u32), volume: None, emphasis: vec![] };
+                let dur = script::estimate_line_duration(&text, line.speed.unwrap_or(ch.voice.speed));
+                self.checkpoint();
+                // insert after the given item, or at the end
+                let start = match s("after").and_then(|id| self.project.item(&id).map(|i| i.end())) {
+                    Some(t) => t + self.project.settings.line_gap,
+                    None => {
+                        let e = self.project.lines_end();
+                        if e > 0.0 {
+                            e + self.project.settings.line_gap
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                // shift later lines to make room
+                let shift = dur + self.project.settings.line_gap;
+                let after_end = s("after").is_some();
+                if after_end {
+                    for it in self.project.items.iter_mut() {
+                        if it.start >= start - 1e-6 {
+                            it.start += shift;
+                        }
+                    }
+                }
+                let it = Item::new(layers::LINE, start, dur, ItemKind::Line(line));
+                let id = it.id.clone();
+                self.project.items.push(it);
+                self.project.sort_items();
+                let warnings = if cmd["synth"].as_bool().unwrap_or(true) { self.synth_all() } else { vec![] };
+                let mut st = self.state();
+                st["added"] = json!(id);
+                st["warnings"] = json!(warnings);
+                Ok(st)
+            }
+            "add_item" => {
+                let mut it: Item = serde_json::from_value(cmd["item"].clone()).map_err(|e| e.to_string())?;
+                if it.id.is_empty() {
+                    it.id = uuid::Uuid::new_v4().to_string();
+                }
+                self.checkpoint();
+                self.project.items.push(it);
+                self.project.sort_items();
+                self.project.fit_spanning_items();
+                Ok(self.state())
+            }
+            "update_item" => {
+                let it: Item = serde_json::from_value(cmd["item"].clone()).map_err(|e| e.to_string())?;
+                self.checkpoint();
+                let slot = self.project.item_mut(&it.id).ok_or("アイテムが見つかりません")?;
+                *slot = it;
+                self.project.sort_items();
+                let warnings = if cmd["synth"].as_bool().unwrap_or(false) { self.synth_all() } else { vec![] };
+                let mut st = self.state();
+                st["warnings"] = json!(warnings);
+                Ok(st)
+            }
+            "move_item" => {
+                let id = s("id").ok_or("id が必要です")?;
+                self.checkpoint();
+                let it = self.project.item_mut(&id).ok_or("アイテムが見つかりません")?;
+                if let Some(t) = cmd["start"].as_f64() {
+                    it.start = t.max(0.0);
+                }
+                if let Some(d) = cmd["duration"].as_f64() {
+                    it.duration = d.max(0.05);
+                }
+                if let Some(l) = cmd["layer"].as_u64() {
+                    it.layer = l as u32;
+                }
+                self.project.sort_items();
+                Ok(self.state())
+            }
+            "delete_items" => {
+                let ids: Vec<String> = serde_json::from_value(cmd["ids"].clone()).map_err(|e| e.to_string())?;
+                self.checkpoint();
+                let ripple = cmd["ripple"].as_bool().unwrap_or(true);
+                for id in &ids {
+                    if let Some(pos) = self.project.items.iter().position(|i| &i.id == id) {
+                        let it = self.project.items.remove(pos);
+                        if ripple && it.as_line().is_some() {
+                            let shift = it.duration + self.project.settings.line_gap;
+                            for o in self.project.items.iter_mut() {
+                                if o.start >= it.end() - 1e-6 {
+                                    o.start = (o.start - shift).max(0.0);
+                                }
+                            }
+                        }
+                    }
+                    self.voices.remove(id);
+                }
+                self.project.fit_spanning_items();
+                Ok(self.state())
+            }
+            "split_line" => {
+                // split a line into two at a character index
+                let id = s("id").ok_or("id が必要です")?;
+                let at = cmd["at"].as_u64().unwrap_or(0) as usize;
+                let it = self.project.item(&id).cloned().ok_or("アイテムが見つかりません")?;
+                let ItemKind::Line(l) = &it.kind else { return Err("セリフではありません".into()) };
+                let chars: Vec<char> = l.text.chars().collect();
+                if at == 0 || at >= chars.len() {
+                    return Err("分割位置が不正です".into());
+                }
+                self.checkpoint();
+                let mut a = it.clone();
+                let mut b = Item::new(it.layer, it.end(), it.duration / 2.0, it.kind.clone());
+                if let ItemKind::Line(la) = &mut a.kind {
+                    la.text = chars[..at].iter().collect();
+                }
+                if let ItemKind::Line(lb) = &mut b.kind {
+                    lb.text = chars[at..].iter().collect();
+                }
+                *self.project.item_mut(&id).unwrap() = a;
+                self.project.items.push(b);
+                self.synth_all();
+                Ok(self.state())
+            }
+            "replace_text" => {
+                let from = s("from").ok_or("from が必要です")?;
+                let to = s("to").unwrap_or_default();
+                if from.is_empty() {
+                    return Err("検索語が空です".into());
+                }
+                self.checkpoint();
+                let mut n = 0;
+                for it in self.project.items.iter_mut() {
+                    if let ItemKind::Line(l) = &mut it.kind {
+                        if l.text.contains(&from) {
+                            n += l.text.matches(&from).count();
+                            l.text = l.text.replace(&from, &to);
+                        }
+                    }
+                }
+                self.synth_all();
+                let mut st = self.state();
+                st["replaced"] = json!(n);
+                Ok(st)
+            }
+            "update_settings" => {
+                let st: VideoSettings = serde_json::from_value(cmd["settings"].clone()).map_err(|e| e.to_string())?;
+                self.checkpoint();
+                self.project.settings = st;
+                if let Some(n) = s("name") {
+                    self.project.name = n;
+                }
+                Ok(self.state())
+            }
+            "update_character" => {
+                let ch: Character = serde_json::from_value(cmd["character"].clone()).map_err(|e| e.to_string())?;
+                self.checkpoint();
+                match self.project.characters.iter_mut().find(|c| c.id == ch.id) {
+                    Some(c) => *c = ch,
+                    None => self.project.characters.push(ch),
+                }
+                let w = self.synth_all();
+                let mut st = self.state();
+                st["warnings"] = json!(w);
+                Ok(st)
+            }
+            "delete_character" => {
+                let id = s("id").ok_or("id が必要です")?;
+                if self.project.items.iter().any(|i| i.as_line().is_some_and(|l| l.character == id)) {
+                    return Err("このキャラクターのセリフが残っています".into());
+                }
+                self.checkpoint();
+                self.project.characters.retain(|c| c.id != id);
+                Ok(self.state())
+            }
+            "undo" => {
+                if let Some(p) = self.undo.pop() {
+                    self.redo.push(std::mem::replace(&mut self.project, p));
+                    self.dirty = true;
+                    self.mix_cache = None;
+                }
+                Ok(self.state())
+            }
+            "redo" => {
+                if let Some(p) = self.redo.pop() {
+                    self.undo.push(std::mem::replace(&mut self.project, p));
+                    self.dirty = true;
+                    self.mix_cache = None;
+                }
+                Ok(self.state())
+            }
+            "synth_all" => {
+                let w = self.synth_all();
+                let mut st = self.state();
+                st["warnings"] = json!(w);
+                Ok(st)
+            }
+            "reading" => Ok(json!({"reading": kana::to_reading(&s("text").unwrap_or_default())})),
+            "preview_voice" => {
+                // synthesize & play a single line without touching the project
+                let ch_id = s("character").unwrap_or_default();
+                let ch = self.project.character(&ch_id).cloned().unwrap_or_else(Character::preset_a);
+                let line = Line { character: ch.id.clone(), text: s("text").unwrap_or_default(), reading: None, expression: Expression::Normal, speed: None, pitch: None, volume: None, emphasis: vec![] };
+                let v = voice::synth_line(&self.config.engines, &ch, &line)?;
+                let samples = v.clip.samples.clone();
+                self.player.play(Arc::new((samples.clone(), samples)), audio::MIX_RATE, 0.0)?;
+                Ok(json!({"duration": v.clip.duration(), "engine": v.engine}))
+            }
+            "play" => {
+                self.synth_all();
+                let m = self.mix();
+                self.player.play(m, audio::MIX_RATE, cmd["from"].as_f64().unwrap_or(0.0))?;
+                Ok(json!({}))
+            }
+            "stop" => {
+                self.player.stop();
+                Ok(json!({}))
+            }
+            "playback" => Ok(json!({"playing": self.player.playing(), "t": self.player.position()})),
+            "encoders" => Ok(json!({"encoders": export::available_encoders(), "ffmpeg": export::find_ffmpeg().is_some()})),
+            "export_start" => {
+                let opt: ExportOptions = serde_json::from_value(cmd["options"].clone()).map_err(|e| e.to_string())?;
+                if self.export.lock().unwrap().running {
+                    return Err("書き出し中です".into());
+                }
+                let w = self.synth_all();
+                let project = self.project.clone();
+                let voices = self.voices();
+                let renderer = self.renderer.clone();
+                let status = self.export.clone();
+                let cancel = self.cancel.clone();
+                cancel.store(false, Ordering::Relaxed);
+                *status.lock().unwrap() = ExportStatus { running: true, ..Default::default() };
+                std::thread::spawn(move || {
+                    let st2 = status.clone();
+                    let r = export::export(&project, &voices, &renderer, &opt, &cancel, &move |d, t| {
+                        let mut s = st2.lock().unwrap();
+                        s.done = d;
+                        s.total = t;
+                    });
+                    let mut s = status.lock().unwrap();
+                    s.running = false;
+                    match r {
+                        Ok(()) => s.finished_path = Some(opt.path.clone()),
+                        Err(e) => s.error = Some(e),
+                    }
+                });
+                Ok(json!({"warnings": w}))
+            }
+            "export_status" => Ok(serde_json::to_value(&*self.export.lock().unwrap()).unwrap()),
+            "export_cancel" => {
+                self.cancel.store(true, Ordering::Relaxed);
+                Ok(json!({}))
+            }
+            "export_srt" => {
+                let path = s("path").ok_or("path が必要です")?;
+                std::fs::write(&path, export::srt(&self.project)).map_err(|e| e.to_string())?;
+                Ok(json!({}))
+            }
+            "chapters" => Ok(json!({"text": export::youtube_chapters(&self.project)})),
+            "script_get" => Ok(json!({"script": script::to_script(&self.project)})),
+            "script_check" => match script::parse(&s("script").unwrap_or_default()) {
+                Ok(p) => Ok(json!({"valid": true, "lines": p.lines().len(), "duration": p.duration()})),
+                Err(e) => Ok(json!({"valid": false, "errors": e.iter().map(|e| json!({"line": e.line, "message": e.message})).collect::<Vec<_>>()})),
+            },
+            "script_apply" => {
+                let src = s("script").unwrap_or_default();
+                let mut p = script::parse(&src).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
+                p.id = self.project.id.clone();
+                // keep the user's character assets when ids match
+                for c in p.characters.iter_mut() {
+                    if let Some(old) = self.project.character(&c.id) {
+                        if matches!(old.appearance, Appearance::Images { .. }) && matches!(c.appearance, Appearance::Builtin { .. }) {
+                            c.appearance = old.appearance.clone();
+                        }
+                    }
+                }
+                self.checkpoint();
+                self.project = p;
+                let w = self.synth_all();
+                let mut st = self.state();
+                st["warnings"] = json!(w);
+                Ok(st)
+            }
+            "ai_chat" => {
+                let history: Vec<ChatMessage> = serde_json::from_value(cmd["history"].clone()).unwrap_or_default();
+                let msg = s("message").ok_or("message が必要です")?;
+                let current = script::to_script(&self.project);
+                let r = ai::co_create(&self.config.ai, &history, &current, &msg, &ai::call_claude)?;
+                Ok(serde_json::to_value(r).unwrap())
+            }
+            "bouyomi_status" => match voice::bouyomi::Bouyomi::new(&self.config.engines.bouyomi_addr).ping() {
+                Ok(v) => Ok(json!({"connected": true, "info": v})),
+                Err(e) => Ok(json!({"connected": false, "error": e})),
+            },
+            "voicevox_speakers" => voice::voicevox::Voicevox::new(&self.config.engines.voicevox_url).speakers().map(|v| json!({"speakers": v})),
+            "install_bouyomi_plugin" => {
+                let dir = s("dir").ok_or("dir が必要です")?;
+                let src = crate::resource_dirs().into_iter().map(|d| d.join("bouyomi").join("Plugin_YukkuriStudio.dll")).find(|p| p.exists()).ok_or("プラグイン DLL が同梱されていません")?;
+                let dst = std::path::Path::new(&dir).join("Plugin_YukkuriStudio.dll");
+                std::fs::copy(&src, &dst).map_err(|e| format!("コピーに失敗しました（棒読みちゃんを終了してから再試行してください）: {e}"))?;
+                self.config.engines.bouyomi_dir = dir.clone();
+                self.save_config();
+                Ok(json!({"installed": dst.to_string_lossy()}))
+            }
+            "bouyomi_voices" => Ok(json!({"voices": voice::bouyomi::VOICES.iter().map(|(id, n)| json!({"id": id, "name": n})).collect::<Vec<_>>()})),
+            _ => Err(format!("unknown command: {c}")),
+        }
+    }
+}
+
+/// Global engine for the FFI layer.
+pub static ENGINE: once_cell::sync::Lazy<RwLock<Option<Mutex<Engine>>>> = once_cell::sync::Lazy::new(|| RwLock::new(None));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> Engine {
+        let d = tempfile::tempdir().unwrap();
+        let mut e = Engine::new(d.keep());
+        e.config.engines.bouyomi_addr = "127.0.0.1:1".into();
+        e
+    }
+
+    #[test]
+    fn add_lines_undo_redo_save_open() {
+        let mut e = engine();
+        e.handle(&json!({"cmd":"add_line","character":"reimu","text":"ゆっくりしていってね"})).unwrap();
+        let r = e.handle(&json!({"cmd":"add_line","character":"marisa","text":"よろしくだぜ","expression":"smug"})).unwrap();
+        assert_eq!(r["warnings"].as_array().unwrap().len(), 1); // fell back to builtin
+        assert_eq!(e.project.lines().len(), 2);
+        let l = e.project.lines();
+        assert!(l[1].start >= l[0].end());
+        e.handle(&json!({"cmd":"undo"})).unwrap();
+        assert_eq!(e.project.lines().len(), 1);
+        e.handle(&json!({"cmd":"redo"})).unwrap();
+        assert_eq!(e.project.lines().len(), 2);
+        let path = e.data_dir.join("p.ykproj").to_string_lossy().to_string();
+        e.handle(&json!({"cmd":"save","path":path})).unwrap();
+        let mut e2 = engine();
+        e2.data_dir = e.data_dir.clone();
+        e2.handle(&json!({"cmd":"open","path":path})).unwrap();
+        assert_eq!(e2.project, e.project);
+        assert_eq!(e.config.recent.len(), 1);
+        assert!(e.config.recent[0].thumbnail.is_some());
+    }
+
+    #[test]
+    fn delete_ripples() {
+        let mut e = engine();
+        for t in ["いち", "に", "さん"] {
+            e.handle(&json!({"cmd":"add_line","text":t})).unwrap();
+        }
+        let ids: Vec<String> = e.project.lines().iter().map(|i| i.id.clone()).collect();
+        let third_start = e.project.lines()[2].start;
+        e.handle(&json!({"cmd":"delete_items","ids":[ids[1]]})).unwrap();
+        assert_eq!(e.project.lines().len(), 2);
+        assert!(e.project.lines()[1].start < third_start);
+    }
+
+    #[test]
+    fn script_apply_and_get() {
+        let mut e = engine();
+        let s = "@character id=a name=\"A\" engine=builtin\na(happy): こんにちは\na: さようなら";
+        e.handle(&json!({"cmd":"script_apply","script":s})).unwrap();
+        assert_eq!(e.project.lines().len(), 2);
+        let out = e.handle(&json!({"cmd":"script_get"})).unwrap();
+        assert!(out["script"].as_str().unwrap().contains("a(happy): こんにちは"));
+        let chk = e.handle(&json!({"cmd":"script_check","script":"zz: x"})).unwrap();
+        assert_eq!(chk["valid"], false);
+    }
+
+    #[test]
+    fn render_frame_size() {
+        let e = engine();
+        assert_eq!(e.render_rgba(0.0, 64, 36).len(), 64 * 36 * 4);
+    }
+}

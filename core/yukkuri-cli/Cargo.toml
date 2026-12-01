@@ -1,0 +1,10 @@
+[package]
+name = "yukkuri-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+yukkuri-core = { path = "../yukkuri-core" }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }

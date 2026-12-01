@@ -1,0 +1,13 @@
+@project title="量子コンピュータを3分で解説" fps=60
+@character id=reimu name="霊夢" voice=f1 side=right outline=#c81428
+@character id=marisa name="魔理沙" voice=f1 pitch=90 speed=105 side=left outline=#3c3ca0 hair=#fad75a accent=#1e1e28
+@bg gradient=#283c78,#0c1028
+@scene "導入" transition=fade
+@telop "量子コンピュータとは？" duration=3
+reimu(happy): ゆっくり霊夢よ。
+marisa(smug, emphasis="量子"): 今日は{量子|りょうし}コンピュータを解説するぜ！
+reimu(surprised): なんだか難しそうね…
+@wait 0.4
+@scene "量子ビット" transition=slide_left
+marisa: 普通のビットは0か1のどちらかだぜ。
+marisa(happy, emphasis="重ね合わせ"): 量子ビットは0と1の重ね合わせになれるんだ。

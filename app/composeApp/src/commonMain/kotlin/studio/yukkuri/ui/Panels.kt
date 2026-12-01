@@ -1,0 +1,313 @@
+package studio.yukkuri.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import studio.yukkuri.data.*
+
+@Composable
+fun <T> EnumDropdown(label: String, value: T, options: List<T>, text: (T) -> String, onChange: (T) -> Unit, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("$label: ${text(value)}", Modifier.weight(1f))
+            Icon(Icons.Filled.ArrowDropDown, null)
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            options.forEach { o ->
+                DropdownMenuItem(text = { Text(text(o)) }, onClick = {
+                    onChange(o)
+                    open = false
+                })
+            }
+        }
+    }
+}
+
+@Composable
+fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, format: (Float) -> String = { it.toInt().toString() }, onChange: (Float) -> Unit) {
+    Column {
+        Row {
+            Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            Text(format(value), style = MaterialTheme.typography.labelMedium)
+        }
+        Slider(value = value, onValueChange = onChange, valueRange = range)
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun Inspector(state: AppState, modifier: Modifier) {
+    val p = state.project ?: return
+    val item = p.items.firstOrNull { it.id == state.selected }
+    Surface(modifier.padding(end = 12.dp, top = 12.dp, bottom = 12.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("プロパティ", style = MaterialTheme.typography.titleMediumEmphasized)
+            if (item == null) {
+                Text("タイムラインのアイテムを選択すると、ここで編集できます。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider()
+                Text("ショートカット", style = MaterialTheme.typography.titleSmall)
+                listOf(
+                    "Enter" to "セリフ追加", "Tab" to "話者切替", "Ctrl+1〜9" to "話者を直接選択", "Ctrl+Z / Ctrl+Y" to "元に戻す / やり直す",
+                    "Ctrl+S" to "保存", "Ctrl+E" to "書き出し", "Ctrl+H" to "一括置換", "F5 / Ctrl+Space" to "再生 / 停止", "Ctrl+Delete" to "選択を削除",
+                ).forEach { (k, v) ->
+                    Row { Text(k, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(130.dp)); Text(v, style = MaterialTheme.typography.bodySmall) }
+                }
+                return@Column
+            }
+            key(item.id, item.start, item.duration, item.kind) { ItemEditor(state, p, item) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ItemEditor(state: AppState, p: Project, item: Item) {
+    var draft by remember { mutableStateOf(item) }
+    val changed = draft != item
+    when (val k = draft.kind) {
+        is ItemKind.Line -> {
+            EnumDropdown("話者", p.character(k.character), p.characters, { it?.name ?: "?" }, { c -> if (c != null) draft = draft.copy(kind = k.copy(character = c.id)) })
+            Text("表情", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Expression.entries.forEach { e ->
+                    FilterChip(selected = k.expression == e, onClick = { draft = draft.copy(kind = k.copy(expression = e)) }, label = { Text(e.label) })
+                }
+            }
+            OutlinedTextField(k.text, { draft = draft.copy(kind = k.copy(text = it)) }, label = { Text("セリフ") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+            OutlinedTextField(k.reading ?: "", { draft = draft.copy(kind = k.copy(reading = it.ifBlank { null })) }, label = { Text("読み（空欄で自動）") }, modifier = Modifier.fillMaxWidth())
+            var autoReading by remember(k.text) { mutableStateOf("") }
+            LaunchedEffect(k.text) {
+                autoReading = runCatching { state.core.call("reading", mapOf("text" to str(k.text)))["reading"].toString().trim('"') }.getOrDefault("")
+            }
+            Text("自動読み: $autoReading", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val ch = p.character(k.character)
+            LabeledSlider("話速", (k.speed ?: ch?.voice?.speed ?: 100).toFloat(), 50f..300f) { draft = draft.copy(kind = k.copy(speed = it.toInt())) }
+            LabeledSlider("高さ", (k.pitch ?: ch?.voice?.pitch ?: 100).toFloat(), 50f..200f) { draft = draft.copy(kind = k.copy(pitch = it.toInt())) }
+            LabeledSlider("音量", (k.volume ?: ch?.voice?.volume ?: 100).toFloat(), 0f..200f) { draft = draft.copy(kind = k.copy(volume = it.toInt())) }
+            OutlinedTextField(
+                k.emphasis.joinToString("、"),
+                { draft = draft.copy(kind = k.copy(emphasis = it.split('、', ',').map(String::trim).filter(String::isNotEmpty))) },
+                label = { Text("強調する語（、区切り）") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TextButton(onClick = { draft = draft.copy(kind = k.copy(speed = null, pitch = null, volume = null)) }) { Text("声をキャラクター既定に戻す") }
+        }
+        is ItemKind.Telop -> {
+            OutlinedTextField(k.text, { draft = draft.copy(kind = k.copy(text = it)) }, label = { Text("テキスト") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+            LabeledSlider("大きさ", k.style.size, 0.02f..0.25f, { "%.0f%%".replace("%.0f", (it * 100).toInt().toString()) }) { draft = draft.copy(kind = k.copy(style = k.style.copy(size = it))) }
+            LabeledSlider("X 位置", k.style.x, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(style = k.style.copy(x = it))) }
+            LabeledSlider("Y 位置", k.style.y, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(style = k.style.copy(y = it))) }
+            ColorField("文字色", k.style.color) { draft = draft.copy(kind = k.copy(style = k.style.copy(color = it))) }
+            ColorField("縁取り色", k.style.outline) { draft = draft.copy(kind = k.copy(style = k.style.copy(outline = it))) }
+        }
+        is ItemKind.Image -> {
+            Text(k.path, style = MaterialTheme.typography.bodySmall)
+            LabeledSlider("大きさ", k.scale, 0.05f..1.5f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(scale = it)) }
+            LabeledSlider("X 位置", k.x, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(x = it)) }
+            LabeledSlider("Y 位置", k.y, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(y = it)) }
+        }
+        is ItemKind.Bgm -> {
+            Text(k.path, style = MaterialTheme.typography.bodySmall)
+            LabeledSlider("音量", k.volume, 0f..1.5f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(volume = it)) }
+        }
+        is ItemKind.Se -> {
+            Text(k.path, style = MaterialTheme.typography.bodySmall)
+            LabeledSlider("音量", k.volume, 0f..2f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(volume = it)) }
+        }
+        is ItemKind.Scene -> {
+            OutlinedTextField(k.title, { draft = draft.copy(kind = k.copy(title = it)) }, label = { Text("シーン名（チャプター）") }, modifier = Modifier.fillMaxWidth())
+            EnumDropdown("転換", k.transition, Anim.entries, { it.label }, { draft = draft.copy(kind = k.copy(transition = it)) })
+        }
+        is ItemKind.Bg -> {
+            when (val b = k.background) {
+                is Background.Image -> Text(b.path, style = MaterialTheme.typography.bodySmall)
+                is Background.Color -> ColorField("色", b.color) { draft = draft.copy(kind = ItemKind.Bg(Background.Color(it))) }
+                is Background.Gradient -> {
+                    ColorField("上", b.top) { draft = draft.copy(kind = ItemKind.Bg(b.copy(top = it))) }
+                    ColorField("下", b.bottom) { draft = draft.copy(kind = ItemKind.Bg(b.copy(bottom = it))) }
+                }
+            }
+        }
+    }
+    HorizontalDivider()
+    if (draft.kind !is ItemKind.Line) {
+        NumberField("開始 (秒)", draft.start) { draft = draft.copy(start = it.coerceAtLeast(0.0)) }
+        NumberField("長さ (秒)", draft.duration) { draft = draft.copy(duration = it.coerceAtLeast(0.05)) }
+        if (draft.kind is ItemKind.Telop || draft.kind is ItemKind.Image) {
+            EnumDropdown("登場", draft.animIn, Anim.entries, { it.label }, { draft = draft.copy(animIn = it) })
+            EnumDropdown("退場", draft.animOut, Anim.entries, { it.label }, { draft = draft.copy(animOut = it) })
+        }
+    } else {
+        Text("開始 ${formatTime(item.start)} ・ 長さ ${formatTime(item.duration)}（音声に合わせて自動）", style = MaterialTheme.typography.bodySmall)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { state.updateItem(draft, synth = draft.kind is ItemKind.Line) }, enabled = changed, shapes = ButtonDefaults.shapes()) {
+            Icon(Icons.Filled.Check, null)
+            Spacer(Modifier.width(6.dp))
+            Text("適用")
+        }
+        OutlinedButton(onClick = { state.deleteSelected() }) {
+            Icon(Icons.Filled.Delete, null)
+            Spacer(Modifier.width(6.dp))
+            Text("削除")
+        }
+    }
+}
+
+@Composable
+fun NumberField(label: String, value: Double, onChange: (Double) -> Unit) {
+    var text by remember(value) { mutableStateOf(((value * 1000).toLong() / 1000.0).toString()) }
+    OutlinedTextField(text, {
+        text = it
+        it.toDoubleOrNull()?.let(onChange)
+    }, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+fun ColorField(label: String, value: Rgba, onChange: (Rgba) -> Unit) {
+    var text by remember(value) { mutableStateOf(value.hex()) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(28.dp).background(androidx.compose.ui.graphics.Color(value.r, value.g, value.b), RoundedCornerShape(8.dp)))
+        Spacer(Modifier.width(8.dp))
+        OutlinedTextField(text, {
+            text = it
+            Rgba.parse(it)?.let(onChange)
+        }, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun AiPanel(state: AppState, modifier: Modifier) {
+    var input by remember { mutableStateOf("") }
+    val list = rememberLazyListState()
+    LaunchedEffect(state.aiChat.size) { if (state.aiChat.isNotEmpty()) list.animateScrollToItem(state.aiChat.lastIndex) }
+    Surface(modifier.padding(end = 12.dp, top = 12.dp, bottom = 12.dp), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("AIと作る", style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.weight(1f))
+                IconButton(onClick = { state.aiChat.clear(); state.aiPendingScript = null }) { Icon(Icons.Filled.DeleteSweep, "会話をクリア") }
+            }
+            Text(
+                "AI が台本と演出を YKScript（コード）で書き、アプリが検証・描画します。動画を生成するのではなく、編集可能なプロジェクトが出来上がります。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.aiChat.isEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "量子コンピュータを霊夢と魔理沙が3分で解説する動画を作って",
+                                "今の台本をもっとテンポよく、ボケとツッコミを増やして",
+                                "各シーンの最初に見出しテロップを入れて",
+                                "ショート動画向けに60秒以内に縮めて",
+                            ).forEach { s ->
+                                SuggestionChip(onClick = { input = s }, label = { Text(s) })
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(state.aiChat) { _, m -> ChatBubble(m) }
+                if (state.aiThinking) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ContainedLoadingIndicator()
+                            Spacer(Modifier.width(12.dp))
+                            Text("AI が台本を書いています…")
+                        }
+                    }
+                }
+            }
+            state.aiPendingScript?.let {
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("検証済みの台本があります", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        Button(onClick = { state.applyAiScript() }, shapes = ButtonDefaults.shapes()) {
+                            Icon(Icons.Filled.PlayCircle, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("プロジェクトに適用")
+                        }
+                    }
+                }
+            }
+            if (state.config.ai.apiKey.isBlank()) {
+                Text("⚠ 設定 → AI で API キーを入力してください", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            OutlinedTextField(
+                input,
+                { input = it },
+                placeholder = { Text("作りたい動画や直したい点を伝えてください（Ctrl+Enter で送信）") },
+                modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+                    if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && (e.isCtrlPressed || e.isMetaPressed)) {
+                        state.sendAi(input); input = ""; true
+                    } else false
+                },
+                shape = RoundedCornerShape(24.dp),
+                minLines = 2,
+                maxLines = 6,
+                trailingIcon = {
+                    IconButton(onClick = { state.sendAi(input); input = "" }, enabled = input.isNotBlank() && !state.aiThinking) {
+                        Icon(Icons.AutoMirrored.Filled.Send, "送信")
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(m: ChatMessage) {
+    val user = m.role == "user"
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        Surface(
+            color = if (user) cs.primary else cs.surfaceContainerLowest,
+            contentColor = if (user) cs.onPrimary else cs.onSurface,
+            shape = RoundedCornerShape(20.dp, 20.dp, if (user) 4.dp else 20.dp, if (user) 20.dp else 4.dp),
+            modifier = Modifier.widthIn(max = 340.dp),
+        ) {
+            SelectionContainer {
+                Column(Modifier.padding(12.dp)) {
+                    val parts = m.content.split("```")
+                    parts.forEachIndexed { i, part ->
+                        if (i % 2 == 1) {
+                            val code = part.substringAfter('\n')
+                            Surface(color = cs.surfaceContainerHighest, shape = RoundedCornerShape(12.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                                Text(
+                                    code.lines().take(40).joinToString("\n") + if (code.lines().size > 40) "\n…" else "",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(8.dp).horizontalScroll(rememberScrollState()),
+                                )
+                            }
+                        } else if (part.isNotBlank()) {
+                            Text(part.trim())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
