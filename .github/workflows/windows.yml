@@ -114,6 +114,7 @@ jobs:
         working-directory: app
         env:
           YK_CORE_LIB: ${{ github.workspace }}\core\target\release\yukkuri_core.dll
+          YK_FFMPEG: ${{ github.workspace }}\app\composeApp\resources\windows\ffmpeg.exe
         run: |
           echo "gradle-test start" >> ../steps.log
           gradle :composeApp:desktopTest --stacktrace 2>&1 | tee ../gradle-test.log; test ${PIPESTATUS[0]} -eq 0

@@ -4,6 +4,10 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
@@ -73,7 +77,56 @@ class ScreenshotTest {
                 "導入・量子ビット・まとめの3シーン構成にしました。\n```ykscript\n@scene \"導入\" transition=fade\n@telop \"量子コンピュータとは？\" duration=3\nmarisa(smug, emphasis=\"量子\"): 今日は{量子|りょうし}コンピュータを解説するぜ！\nreimu(surprised): なんだか難しそうね…\n```",
             ),
         )
-        runOnUiThread { s.aiPendingScript = "@scene \"導入\"" }
+        runOnUiThread {
+            s.aiPendingScript = "@scene \"導入\""
+            s.aiPartial = true
+            s.aiPolish = true
+            s.aiPendingDiff = listOf(
+                listOf("=", "@scene \"導入\" transition=fade"),
+                listOf("-", "reimu: なんだか難しそうね…"),
+                listOf("+", "reimu(surprised): えっ、なんだか難しそうね…"),
+                listOf("+", "@telop \"量子ビットとは？\" duration=3"),
+            )
+        }
         shot("4-ai-cocreate")
+
+        // ---- new in 1.1 ----
+        runOnUiThread { s.aiOpen = false; s.aiPendingScript = null; s.aiPendingDiff = emptyList() }
+        // video clip (generated with the bundled ffmpeg)
+        val ff = System.getenv("YK_FFMPEG")
+        if (ff != null && File(ff).exists()) {
+            val clip = File(out, "clip.mp4")
+            ProcessBuilder(ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6", "-f", "lavfi", "-i", "sine=frequency=330:duration=6", "-shortest", "-pix_fmt", "yuv420p", clip.path)
+                .inheritIO().start().waitFor()
+            runOnUiThread { s.time = 0.2; s.addVideoToTimeline(clip.path) }
+            waitUntil(timeoutMillis = 20_000) { s.project!!.items.any { it.kind is studio.yukkuri.data.ItemKind.Video } }
+            runOnUiThread {
+                s.selected = s.project!!.items.first { it.kind is studio.yukkuri.data.ItemKind.Video }.id
+                s.seek(1.5)
+            }
+            Thread.sleep(1500)
+            shot("5-video-clip")
+            clip.delete()
+        }
+        runOnUiThread { s.selected = null }
+        onNodeWithContentDescription("動画設定").performClick()
+        waitForIdle()
+        onNodeWithText("字幕の背景", substring = true).performScrollTo()
+        shot("6-subtitle-settings")
+        onNodeWithText("キャンセル").performClick()
+
+        runOnUiThread { s.showRecorder = true }
+        shot("7-recorder")
+        runOnUiThread { s.showRecorder = false }
+
+        runOnUiThread { s.missingFiles = listOf("D:\\素材\\bgm\\calm.mp3", "D:\\素材\\images\\quantum.png") }
+        shot("8-relink")
+        runOnUiThread { s.missingFiles = emptyList() }
+
+        onNodeWithContentDescription("設定").performClick()
+        waitForIdle()
+        onNodeWithText("一般").performClick()
+        shot("9-settings-gpu")
+        onNodeWithText("キャンセル").performClick()
     }
 }
