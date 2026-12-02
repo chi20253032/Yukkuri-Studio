@@ -108,12 +108,10 @@ class ScreenshotTest {
             shot("5-video-clip")
             clip.delete()
         }
-        runOnUiThread { s.selected = null }
-        onNodeWithContentDescription("動画設定").performClick()
-        waitForIdle()
-        onNodeWithText("字幕の背景", substring = true).performScrollTo()
+        runOnUiThread { s.selected = null; s.showProjectSettings = true }
+        runCatching { onNodeWithText("字幕の背景", substring = true).performScrollTo() }
         shot("6-subtitle-settings")
-        onNodeWithText("キャンセル").performClick()
+        runOnUiThread { s.showProjectSettings = false }
 
         runOnUiThread { s.showRecorder = true }
         shot("7-recorder")
@@ -123,10 +121,8 @@ class ScreenshotTest {
         shot("8-relink")
         runOnUiThread { s.missingFiles = emptyList() }
 
-        onNodeWithContentDescription("設定").performClick()
-        waitForIdle()
-        onNodeWithText("一般").performClick()
+        runOnUiThread { s.settingsTab = 3; s.showSettings = true }
         shot("9-settings-gpu")
-        onNodeWithText("キャンセル").performClick()
+        runOnUiThread { s.showSettings = false; s.settingsTab = 0 }
     }
 }

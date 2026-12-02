@@ -23,7 +23,6 @@ import studio.yukkuri.data.PlatformApi
 fun App(platform: PlatformApi, stateHolder: (AppState) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val state = remember { AppState(platform, scope).also(stateHolder) }
-    var settings by remember { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(state.messages.size) {
         while (state.messages.isNotEmpty()) {
@@ -39,13 +38,13 @@ fun App(platform: PlatformApi, stateHolder: (AppState) -> Unit = {}) {
                     transitionSpec = { (slideInHorizontally { it / 8 } + fadeIn()) togetherWith fadeOut() },
                 ) { s ->
                     when (s) {
-                        Screen.Home -> HomeScreen(state) { settings = true }
-                        Screen.Editor -> EditorScreen(state) { settings = true }
+                        Screen.Home -> HomeScreen(state) { state.showSettings = true }
+                        Screen.Editor -> EditorScreen(state) { state.showSettings = true }
                     }
                 }
                 SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) { Snackbar(it) }
             }
-            if (settings) SettingsDialog(state) { settings = false }
+            if (state.showSettings) SettingsDialog(state) { state.showSettings = false }
         }
     }
 }

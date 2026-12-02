@@ -34,7 +34,6 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     val p = state.project ?: return
     var showExport by remember { mutableStateOf(false) }
     var showScript by remember { mutableStateOf(false) }
-    var showProject by remember { mutableStateOf(false) }
     var showReplace by remember { mutableStateOf(false) }
     var editCharacter by remember { mutableStateOf<Character?>(null) }
 
@@ -77,7 +76,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                         IconButton(onClick = { state.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直す") }
                         IconButton(onClick = { showReplace = true }) { Icon(Icons.Filled.FindReplace, "置換") }
                         IconButton(onClick = { showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
-                        IconButton(onClick = { showProject = true }) { Icon(Icons.Filled.Tune, "動画設定") }
+                        IconButton(onClick = { state.showProjectSettings = true }) { Icon(Icons.Filled.Tune, "動画設定") }
                         IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
                         IconButton(onClick = { state.save() }) { Icon(Icons.Filled.Save, "保存") }
                     }
@@ -95,7 +94,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                                     Triple("保存", Icons.Filled.Save) { state.save() },
                                     Triple("一括置換", Icons.Filled.FindReplace) { showReplace = true },
                                     Triple("YKScript", Icons.Filled.Code) { showScript = true },
-                                    Triple("動画設定", Icons.Filled.Tune) { showProject = true },
+                                    Triple("動画設定", Icons.Filled.Tune) { state.showProjectSettings = true },
                                     Triple("設定", Icons.Filled.Settings, onSettings),
                                 ).forEach { (label, icon, action) ->
                                     DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, onClick = { more = false; action() })
@@ -138,7 +137,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     }
     if (showExport) ExportDialog(state) { showExport = false }
     if (showScript) ScriptDialog(state) { showScript = false }
-    if (showProject) ProjectSettingsDialog(state) { showProject = false }
+    if (state.showProjectSettings) ProjectSettingsDialog(state) { state.showProjectSettings = false }
     if (showReplace) ReplaceDialog(state) { showReplace = false }
     editCharacter?.let { c -> CharacterDialog(state, c) { editCharacter = null } }
     if (state.showRecorder) RecorderDialog(state) { state.showRecorder = false }

@@ -113,7 +113,7 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
 @Composable
 fun SettingsDialog(state: AppState, onClose: () -> Unit) {
     var c by remember { mutableStateOf(state.config) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(state.settingsTab) }
     var test by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onClose,

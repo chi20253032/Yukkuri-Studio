@@ -66,6 +66,9 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
 
     // recorder
     var showRecorder by mutableStateOf(false)
+    var showProjectSettings by mutableStateOf(false)
+    var showSettings by mutableStateOf(false)
+    var settingsTab by mutableStateOf(0)
     var recordOptions by mutableStateOf(RecordOptions())
     var recordStatus by mutableStateOf(RecordStatus())
     private var recordJob: Job? = null
