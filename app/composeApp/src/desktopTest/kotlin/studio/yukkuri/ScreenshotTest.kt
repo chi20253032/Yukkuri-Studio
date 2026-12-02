@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -29,7 +31,9 @@ class ScreenshotTest {
             waitForIdle()
             Thread.sleep(800)
             waitForIdle()
-            val bmp = onRoot().captureToImage().asSkiaBitmap()
+            val roots = onAllNodes(isRoot()).fetchSemanticsNodes().size
+            // with a dialog open there are two roots (window + dialog): capture the topmost one
+            val bmp = onAllNodes(isRoot())[roots - 1].captureToImage().asSkiaBitmap()
             val png = Image.makeFromBitmap(bmp).encodeToData(EncodedImageFormat.PNG)!!.bytes
             File(out, "$name.png").writeBytes(png)
         }
