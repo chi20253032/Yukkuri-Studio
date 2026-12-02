@@ -210,12 +210,14 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                 IconButton(onClick = { state.aiChat.clear(); state.aiPendingScript = null }) { Icon(Icons.Filled.DeleteSweep, "会話をクリア") }
             }
             Text(
-                "AI が台本と演出を YKScript（コード）で書き、アプリが検証・描画します。動画を生成するのではなく、編集可能なプロジェクトが出来上がります。",
+                "AI が台本を YKScript（コード）で書き、アプリが検証・描画します",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
             Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+            Surface(Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(10.dp)) {
                 if (state.aiChat.isEmpty()) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -240,6 +242,7 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                         }
                     }
                 }
+            }
             }
             state.aiPendingScript?.let {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
