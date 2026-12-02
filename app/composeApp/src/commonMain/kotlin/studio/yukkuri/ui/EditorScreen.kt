@@ -58,7 +58,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                 title = {
                     Column {
                         Text(p.name + if (state.dirty) " •" else "", style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
+                        if (!isCompact()) Text(
                             "${p.settings.width}×${p.settings.height} ${p.settings.fps}fps ・ ${formatTime(p.duration)} ・ ${p.lines.size} セリフ",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -144,12 +144,13 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PreviewPane(state: AppState, modifier: Modifier) {
+private fun PreviewPane(state: AppState, modifier: Modifier, compact: Boolean = false) {
     val p = state.project ?: return
     LaunchedEffect(p) { state.requestFrame() }
-    Column(modifier.padding(12.dp)) {
+    Column(modifier.padding(if (compact) 8.dp else 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.Black),
+            (if (compact) Modifier.fillMaxWidth().aspectRatio(p.settings.width.toFloat() / p.settings.height.coerceAtLeast(1)) else Modifier.weight(1f).fillMaxWidth())
+                .clip(RoundedCornerShape(if (compact) 12.dp else 20.dp)).background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             val img = state.preview
@@ -159,8 +160,8 @@ private fun PreviewPane(state: AppState, modifier: Modifier) {
                 LoadingIndicator()
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        val toolbar: @Composable () -> Unit = {
             HorizontalFloatingToolbar(expanded = true) {
                 IconButton(onClick = { state.seek(0.0) }) { Icon(Icons.Filled.SkipPrevious, "先頭") }
                 IconButton(onClick = { state.seek(state.time - 1.0 / p.settings.fps) }) { Icon(Icons.Filled.FastRewind, "前のフレーム") }
@@ -170,15 +171,26 @@ private fun PreviewPane(state: AppState, modifier: Modifier) {
                 IconButton(onClick = { state.seek(state.time + 1.0 / p.settings.fps) }) { Icon(Icons.Filled.FastForward, "次のフレーム") }
                 IconButton(onClick = { state.seek(p.duration) }) { Icon(Icons.Filled.SkipNext, "末尾") }
             }
-            Spacer(Modifier.width(12.dp))
-            Text(formatTime(state.time), style = MaterialTheme.typography.titleMedium)
+        }
+        val seekBar: @Composable RowScope.() -> Unit = {
+            Text(formatTime(state.time), style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium, maxLines = 1)
             Slider(
                 value = state.time.toFloat(),
                 onValueChange = { state.seek(it.toDouble()) },
                 valueRange = 0f..(p.duration.toFloat().coerceAtLeast(0.1f)),
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                modifier = Modifier.weight(1f).padding(horizontal = if (compact) 8.dp else 12.dp),
             )
-            Text(formatTime(p.duration), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formatTime(p.duration), style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        if (compact) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = seekBar)
+            toolbar()
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                toolbar()
+                Spacer(Modifier.width(12.dp))
+                seekBar()
+            }
         }
     }
 }
@@ -305,7 +317,7 @@ fun InputBar(state: AppState) {
                 placeholder = { Text(if (compact) "セリフを入力" else "セリフを入力して Enter（{漢字|よみ} で読み指定、Tab で話者切替）", maxLines = 1) },
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
-                modifier = (if (compact) Modifier.fillMaxWidth(0.78f) else Modifier.weight(1f)).onPreviewKeyEvent { e ->
+                modifier = Modifier.weight(1f).widthIn(min = 180.dp).onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when {
                         e.key == Key.Enter || e.key == Key.NumPadEnter -> {
@@ -330,20 +342,21 @@ fun InputBar(state: AppState) {
                     }
                 },
             )
-            IconButton(onClick = { if (text.isNotBlank()) state.previewVoice(text) }) { Icon(Icons.Filled.Hearing, "試聴") }
-            Button(
-                onClick = {
-                    if (text.isNotBlank()) {
-                        state.addLine(text.trim())
-                        text = ""
-                    }
-                },
-                shapes = ButtonDefaults.shapes(),
-                enabled = text.isNotBlank(),
-            ) {
-                Icon(Icons.Filled.Add, null)
-                Spacer(Modifier.width(6.dp))
-                Text("追加")
+            if (!compact) IconButton(onClick = { if (text.isNotBlank()) state.previewVoice(text) }) { Icon(Icons.Filled.Hearing, "試聴") }
+            val add = {
+                if (text.isNotBlank()) {
+                    state.addLine(text.trim())
+                    text = ""
+                }
+            }
+            if (compact) {
+                FilledIconButton(onClick = add, enabled = text.isNotBlank(), shapes = IconButtonDefaults.shapes()) { Icon(Icons.Filled.Add, "追加") }
+            } else {
+                Button(onClick = add, shapes = ButtonDefaults.shapes(), enabled = text.isNotBlank()) {
+                    Icon(Icons.Filled.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("追加")
+                }
             }
         }
     }
@@ -359,7 +372,7 @@ private fun CompactEditor(state: AppState, onEditCharacter: (Character) -> Unit)
     var tab by remember { mutableStateOf(0) }
     LaunchedEffect(state.aiOpen) { if (state.aiOpen) tab = 3 }
     Column(Modifier.fillMaxSize()) {
-        PreviewPane(state, Modifier.fillMaxWidth().aspectRatio(1.35f))
+        PreviewPane(state, Modifier.fillMaxWidth(), compact = true)
         PrimaryTabRowCompat(tab) { tab = it }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {

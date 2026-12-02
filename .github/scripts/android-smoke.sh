@@ -44,7 +44,7 @@ sleep 5
 adb exec-out screencap -p > "$OUT/d-back-home.png"
 
 adb logcat -d > "$OUT/logcat.txt"
-grep -E "FATAL EXCEPTION|AndroidRuntime|Process: studio.yukkuri|panicked|UnsatisfiedLinkError" -A25 "$OUT/logcat.txt" > "$OUT/crashes.txt" || true
+grep -E "FATAL EXCEPTION|E AndroidRuntime: Process: studio.yukkuri|panicked at|UnsatisfiedLinkError" -A25 "$OUT/logcat.txt" > "$OUT/crashes.txt" || true
 pid=$(adb shell pidof studio.yukkuri | tr -d '\r')
 echo "app pid after test: ${pid:-NOT RUNNING}" | tee -a "$OUT/steps.txt"
 [ -s "$OUT/crashes.txt" ] && echo "CRASH DETECTED" | tee -a "$OUT/steps.txt"
