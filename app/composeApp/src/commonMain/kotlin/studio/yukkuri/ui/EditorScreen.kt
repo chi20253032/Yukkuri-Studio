@@ -312,6 +312,7 @@ fun InputBar(state: AppState) {
                     }
                 }
             }
+            Row(if (compact) Modifier.fillMaxWidth() else Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -359,6 +360,7 @@ fun InputBar(state: AppState) {
                     Text("追加")
                 }
             }
+            }
         }
     }
 }
@@ -390,7 +392,7 @@ private fun CompactEditor(state: AppState, onEditCharacter: (Character) -> Unit)
 @Composable
 private fun PrimaryTabRowCompat(tab: Int, onTab: (Int) -> Unit) {
     PrimaryTabRow(selectedTabIndex = tab) {
-        listOf("タイムライン", "プロパティ", "素材", "AI").forEachIndexed { i, t ->
+        listOf("編集", "詳細", "素材", "AI").forEachIndexed { i, t ->
             Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium) })
         }
     }
