@@ -137,6 +137,27 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
             OutlinedTextField(k.title, { draft = draft.copy(kind = k.copy(title = it)) }, label = { Text("シーン名（チャプター）") }, modifier = Modifier.fillMaxWidth())
             EnumDropdown("転換", k.transition, Anim.entries, { it.label }, { draft = draft.copy(kind = k.copy(transition = it)) })
         }
+        is ItemKind.Video -> {
+            Text(k.path, style = MaterialTheme.typography.bodySmall)
+            LabeledSlider("大きさ", k.scale, 0.05f..1.5f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(scale = it)) }
+            LabeledSlider("X 位置", k.x, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(x = it)) }
+            LabeledSlider("Y 位置", k.y, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(y = it)) }
+            NumberField("動画の開始位置 (秒・トリミング)", k.trim) { draft = draft.copy(kind = k.copy(trim = it.coerceAtLeast(0.0))) }
+            LabeledSlider("再生速度", k.speed, 0.25f..4f, { ((it * 100).toInt() / 100.0).toString() + "x" }) { draft = draft.copy(kind = k.copy(speed = it)) }
+            LabeledSlider("音量", k.volume, 0f..2f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(volume = it)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { draft = draft.copy(kind = k.copy(x = 0.5f, y = 0.5f, scale = 1f)) }) { Text("全画面") }
+                OutlinedButton(onClick = { draft = draft.copy(kind = k.copy(x = 0.8f, y = 0.22f, scale = 0.3f)) }) { Text("ワイプ(右上)") }
+            }
+        }
+        is ItemKind.Visibility -> {
+            EnumDropdown("キャラクター", p.character(k.character), p.characters, { it?.name ?: "?" }, { c -> if (c != null) draft = draft.copy(kind = k.copy(character = c.id)) })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(k.visible, { draft = draft.copy(kind = k.copy(visible = it)) })
+                Spacer(Modifier.width(8.dp))
+                Text(if (k.visible) "ここから立ち絵を表示" else "ここから立ち絵を隠す（声と字幕はそのまま）")
+            }
+        }
         is ItemKind.Bg -> {
             when (val b = k.background) {
                 is Background.Image -> Text(b.path, style = MaterialTheme.typography.bodySmall)
@@ -152,7 +173,7 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
     if (draft.kind !is ItemKind.Line) {
         NumberField("開始 (秒)", draft.start) { draft = draft.copy(start = it.coerceAtLeast(0.0)) }
         NumberField("長さ (秒)", draft.duration) { draft = draft.copy(duration = it.coerceAtLeast(0.05)) }
-        if (draft.kind is ItemKind.Telop || draft.kind is ItemKind.Image) {
+        if (draft.kind is ItemKind.Telop || draft.kind is ItemKind.Image || draft.kind is ItemKind.Video) {
             EnumDropdown("登場", draft.animIn, Anim.entries, { it.label }, { draft = draft.copy(animIn = it) })
             EnumDropdown("退場", draft.animOut, Anim.entries, { it.label }, { draft = draft.copy(animOut = it) })
         }
@@ -195,7 +216,7 @@ fun ColorField(label: String, value: Rgba, onChange: (Rgba) -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiPanel(state: AppState, modifier: Modifier) {
     var input by remember { mutableStateOf("") }
@@ -243,6 +264,31 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                     }
                 }
             }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
+                FilterChip(selected = state.aiPartial, onClick = { state.aiPartial = !state.aiPartial }, label = { Text("選択した行だけ直す") },
+                    leadingIcon = { Icon(Icons.Filled.EditNote, null, Modifier.size(18.dp)) })
+                FilterChip(selected = state.aiStaged, onClick = { state.aiStaged = !state.aiStaged }, label = { Text("構成から作る(長尺)") },
+                    leadingIcon = { Icon(Icons.Filled.AccountTree, null, Modifier.size(18.dp)) })
+                FilterChip(selected = state.aiPolish, onClick = { state.aiPolish = !state.aiPolish }, label = { Text("推敲する") },
+                    leadingIcon = { Icon(Icons.Filled.AutoFixHigh, null, Modifier.size(18.dp)) })
+            }
+            if (state.aiPendingScript != null && state.aiPendingDiff.isNotEmpty()) {
+                val changed = state.aiPendingDiff.filter { it.firstOrNull() != "=" }
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(top = 6.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
+                        Text("変更点 (${changed.count { it[0] == "+" }} 行追加 / ${changed.count { it[0] == "-" }} 行削除)", style = MaterialTheme.typography.labelMedium)
+                        changed.take(60).forEach { (op, line) ->
+                            Text(
+                                (if (op == "+") "+ " else "− ") + line,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (op == "+") androidx.compose.ui.graphics.Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
             state.aiPendingScript?.let {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {

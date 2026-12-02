@@ -111,7 +111,7 @@ private fun Hero(state: AppState) {
                     Text("ゆっくりしていってね！", style = if (isCompact()) MaterialTheme.typography.headlineMediumEmphasized else MaterialTheme.typography.displayMediumEmphasized, color = cs.onPrimaryContainer, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "本物のゆっくりボイス・音素口パク・GPU級の高品質レンダリング。AI と一緒に台本から動画まで。",
+                        "本物のゆっくりボイス・音素口パク・" + (state.gpu?.takeIf { it.hardware && it.enabled }?.let { "GPU（${it.name}）による高速書き出し" } ?: "高品質レンダリング") + "。AI と一緒に台本から動画まで。",
                         style = MaterialTheme.typography.bodyLarge,
                         color = cs.onPrimaryContainer,
                     )

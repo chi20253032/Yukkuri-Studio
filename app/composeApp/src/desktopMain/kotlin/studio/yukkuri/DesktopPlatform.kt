@@ -74,7 +74,25 @@ object DesktopPlatform : PlatformApi {
         return File(base, "YukkuriStudio").apply { mkdirs() }.path
     }
 
+    private val isWindows = System.getProperty("os.name").lowercase().contains("win")
+
+    /** Windows 10/11 Common Item Dialog via the Rust core (rfd). null = cancelled, throws = unavailable. */
+    private suspend fun nativePick(mode: String, title: String, extensions: List<String>, defaultName: String?): String? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val req = kotlinx.serialization.json.buildJsonObject {
+                put("cmd", kotlinx.serialization.json.JsonPrimitive("pick_file"))
+                put("mode", kotlinx.serialization.json.JsonPrimitive(mode))
+                put("title", kotlinx.serialization.json.JsonPrimitive(title))
+                put("extensions", kotlinx.serialization.json.JsonArray(extensions.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                if (defaultName != null) put("default_name", kotlinx.serialization.json.JsonPrimitive(defaultName))
+            }
+            val r = studio.yukkuri.data.YkJson.parseToJsonElement(DesktopCore.call(req.toString())) as kotlinx.serialization.json.JsonObject
+            if ((r["ok"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "true") error("native dialog unavailable")
+            (r["path"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+        }
+
     override suspend fun pickOpen(title: String, extensions: List<String>): String? {
+        if (isWindows) runCatching { return nativePick("open", title, extensions, null) }
         val d = FileDialog(null as Frame?, title, FileDialog.LOAD)
         d.setFilenameFilter { _, name -> extensions.any { name.lowercase().endsWith(".$it") } }
         if (System.getProperty("os.name").lowercase().contains("win")) d.file = extensions.joinToString(";") { "*.$it" }
@@ -83,6 +101,10 @@ object DesktopPlatform : PlatformApi {
     }
 
     override suspend fun pickSave(title: String, defaultName: String, extension: String): String? {
+        if (isWindows) runCatching {
+            val p = nativePick("save", title, listOf(extension), defaultName) ?: return null
+            return if (p.lowercase().endsWith(".$extension")) p else "$p.$extension"
+        }
         val d = FileDialog(null as Frame?, title, FileDialog.SAVE)
         d.file = defaultName
         d.isVisible = true
@@ -92,6 +114,7 @@ object DesktopPlatform : PlatformApi {
     }
 
     override suspend fun pickDirectory(title: String): String? {
+        if (isWindows) runCatching { return nativePick("folder", title, emptyList(), null) }
         val c = JFileChooser().apply {
             dialogTitle = title
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY

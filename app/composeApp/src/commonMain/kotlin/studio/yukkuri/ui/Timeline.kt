@@ -40,6 +40,8 @@ private fun itemLabel(p: Project, it: Item): String = when (val k = it.kind) {
     is ItemKind.Bgm -> "♪ " + k.path.substringAfterLast('/').substringAfterLast('\\')
     is ItemKind.Se -> "SE " + k.path.substringAfterLast('/').substringAfterLast('\\')
     is ItemKind.Scene -> "▶ " + k.title
+    is ItemKind.Video -> "🎬 " + k.path.substringAfterLast('/').substringAfterLast('\\')
+    is ItemKind.Visibility -> (if (k.visible) "表示: " else "非表示: ") + (p.character(k.character)?.name ?: k.character)
 }
 
 @Composable
@@ -51,6 +53,8 @@ private fun itemColor(p: Project, it: Item): Color {
         is ItemKind.Image, is ItemKind.Bg -> cs.secondary
         is ItemKind.Bgm, is ItemKind.Se -> Color(0xFF2E7D32)
         is ItemKind.Scene -> cs.inversePrimary
+        is ItemKind.Video -> Color(0xFF6A1B9A)
+        is ItemKind.Visibility -> cs.outline
     }
 }
 

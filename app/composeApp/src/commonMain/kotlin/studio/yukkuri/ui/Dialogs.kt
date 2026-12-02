@@ -2,6 +2,7 @@ package studio.yukkuri.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,7 +48,7 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
     var srt by remember { mutableStateOf(true) }
     val st = state.exportStatus
     val encoderNames = mapOf(
-        "libx264" to "H.264 (CPU・高画質)", "libx265" to "H.265/HEVC 10bit (CPU)", "h264_nvenc" to "H.264 NVIDIA NVENC (高速)",
+        "auto" to "自動（GPU があればハードウェア）", "libx264" to "H.264 (CPU・高画質)", "libx265" to "H.265/HEVC 10bit (CPU)", "h264_nvenc" to "H.264 NVIDIA NVENC (高速)",
         "hevc_nvenc" to "HEVC NVIDIA NVENC 10bit", "av1_nvenc" to "AV1 NVIDIA NVENC", "h264_qsv" to "H.264 Intel QSV", "hevc_qsv" to "HEVC Intel QSV",
         "h264_amf" to "H.264 AMD AMF", "hevc_amf" to "HEVC AMD AMF", "libsvtav1" to "AV1 SVT (CPU・高圧縮)", "prores_ks" to "ProRes 422 HQ (編集用 .mov)",
     )
@@ -217,6 +218,22 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                             Section("表示")
                             EnumDropdown("テーマ", c.theme, listOf("system", "light", "dark"), { mapOf("system" to "システムに合わせる", "light" to "ライト", "dark" to "ダーク")[it]!! }, { c = c.copy(theme = it) })
                             LabeledSlider("自動保存の間隔（秒）", c.autosaveSeconds.toFloat(), 15f..600f) { c = c.copy(autosaveSeconds = it.toInt()) }
+                            Section("GPU")
+                            val g = state.gpu
+                            if (g == null || !g.available) {
+                                Text("GPU が見つかりませんでした。CPU で処理します。", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Text("${g.name}（${g.backend}）" + if (g.hardware) "" else " ※ソフトウェア描画", style = MaterialTheme.typography.bodyMedium)
+                                var gpuOn by remember { mutableStateOf(g.enabled) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(gpuOn, {
+                                        gpuOn = it
+                                        state.launch { state.core.call("set_gpu", mapOf("enabled" to bool(it))); state.info = state.core.call("version") }
+                                    }, enabled = g.hardware)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("書き出しで GPU を使う（色変換・ハードウェアエンコード）", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                             state.info?.let { i ->
                                 Section("情報")
                                 Text("コア v${i["version"]?.jsonPrimitive?.content} ・ 辞書 ${i["dictionary"]} ・ フォント ${i["font"]} ・ 再生 ${i["playback"]}", style = MaterialTheme.typography.bodySmall)
@@ -338,6 +355,25 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
                 LabeledSlider("目標ラウドネス（LUFS）", s.targetLufs.toFloat(), -24f..-9f) { s = s.copy(targetLufs = it.toDouble()) }
                 LabeledSlider("BGM 自動ダッキング", s.ducking.toFloat(), 0f..1f, { (it * 100).toInt().toString() + "%" }) { s = s.copy(ducking = it.toDouble()) }
                 Section("字幕")
+                EnumDropdown("デザイン", "", SubtitleStyle.presets.map { it.first }, { id -> SubtitleStyle.presets.firstOrNull { it.first == id }?.second ?: "プリセットを選ぶ" }, { id ->
+                    s = s.copy(subtitle = SubtitleStyle.preset(id).copy(karaoke = s.subtitle.karaoke, font = s.subtitle.font, ruby = s.subtitle.ruby))
+                })
+                EnumDropdown("字幕の背景", s.subtitle.boxStyle, listOf("rounded", "band", "none"), { mapOf("rounded" to "角丸ボックス", "band" to "帯", "none" to "なし")[it] ?: it }, { s = s.copy(subtitle = s.subtitle.copy(boxStyle = it)) })
+                LabeledSlider("縁取りの太さ", s.subtitle.outlineWidth * 1000, 0f..15f, { (it.toInt()).toString() }) { s = s.copy(subtitle = s.subtitle.copy(outlineWidth = it / 1000)) }
+                LabeledSlider("外側の縁取り（二重縁）", s.subtitle.outline2Width * 1000, 0f..12f, { if (it < 0.5f) "なし" else it.toInt().toString() }) { s = s.copy(subtitle = s.subtitle.copy(outline2Width = it / 1000)) }
+                if (s.subtitle.outline2Width > 0f) ColorField("外側の縁取りの色", s.subtitle.outline2Color) { s = s.copy(subtitle = s.subtitle.copy(outline2Color = it)) }
+                LabeledSlider("影", s.subtitle.shadow * 1000, 0f..10f, { if (it < 0.5f) "なし" else it.toInt().toString() }) { s = s.copy(subtitle = s.subtitle.copy(shadow = it / 1000)) }
+                LabeledSlider("行間", s.subtitle.lineSpacing, 1f..2f, { ((it * 100).toInt() / 100.0).toString() }) { s = s.copy(subtitle = s.subtitle.copy(lineSpacing = it)) }
+                LabeledSlider("下からの位置", s.subtitle.bottom * 100, 0f..40f, { it.toInt().toString() + "%" }) { s = s.copy(subtitle = s.subtitle.copy(bottom = it / 100)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(s.subtitle.ruby, { s = s.copy(subtitle = s.subtitle.copy(ruby = it)) }); Spacer(Modifier.width(8.dp)); Text("{漢字|よみ} の読みをルビ表示")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("フォント: " + (s.subtitle.font?.substringAfterLast('/')?.substringAfterLast('\\') ?: "標準（M PLUS Rounded）"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { state.launch { state.platform.pickOpen("字幕フォント", listOf("ttf", "otf", "ttc"))?.let { s = s.copy(subtitle = s.subtitle.copy(font = it)) } } }) { Text("選ぶ") }
+                    if (s.subtitle.font != null) TextButton(onClick = { s = s.copy(subtitle = s.subtitle.copy(font = null)) }) { Text("標準に戻す") }
+                }
+                Text("セリフに \\n と書くと、その位置で改行します。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LabeledSlider("文字サイズ", s.subtitle.size, 0.02f..0.12f, { (it * 1000).toInt().toString() }) { s = s.copy(subtitle = s.subtitle.copy(size = it)) }
                 LabeledSlider("1 行の最大文字数", s.subtitle.maxChars.toFloat(), 8f..50f) { s = s.copy(subtitle = s.subtitle.copy(maxChars = it.toInt())) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -385,3 +421,108 @@ fun ReplaceDialog(state: AppState, onClose: () -> Unit) {
 
 @Suppress("unused")
 private val numberKeyboard = KeyboardOptions(keyboardType = KeyboardType.Number)
+
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun RecorderDialog(state: AppState, onClose: () -> Unit) {
+    var o by remember { mutableStateOf(state.recordOptions) }
+    val st = state.recordStatus
+    LaunchedEffect(Unit) { state.pollRecorder(); state.launch { state.core.call("rec_hotkeys") } }
+    AlertDialog(
+        onDismissRequest = onClose,
+        icon = { Icon(Icons.Filled.FiberManualRecord, null, tint = MaterialTheme.colorScheme.error) },
+        title = { Text("画面録画") },
+        text = {
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (st.recording) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LoadingIndicator(Modifier.size(36.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text((if (st.replay) "リプレイバッファ記録中 " else "録画中 ") + formatTime(st.seconds), style = MaterialTheme.typography.titleMedium)
+                            Text("${st.capture} / ${st.encoder}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                } else {
+                    EnumDropdown("対象", o.source, listOf("screen", "window"), { if (it == "screen") "画面全体" else "ウィンドウ" }, { o = o.copy(source = it) })
+                    if (o.source == "screen") {
+                        EnumDropdown("モニター", o.monitor, listOf(0, 1, 2, 3), { "モニター ${it + 1}" }, { o = o.copy(monitor = it) })
+                    } else {
+                        OutlinedTextField(o.window, { o = o.copy(window = it) }, label = { Text("ウィンドウのタイトル（例: Minecraft）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    EnumDropdown("フレームレート", o.fps, listOf(30, 60, 120), { "$it fps" }, { o = o.copy(fps = it) })
+                    LabeledSlider("画質（小さいほど高画質）", o.quality.toFloat(), 14f..32f) { o = o.copy(quality = it.toInt()) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(o.systemAudio, { o = o.copy(systemAudio = it) }); Spacer(Modifier.width(8.dp)); Text("パソコンの音を録音") }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(o.microphone, { o = o.copy(microphone = it) }); Spacer(Modifier.width(8.dp)); Text("マイクを録音（別トラック）") }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(o.replay, { o = o.copy(replay = it) }); Spacer(Modifier.width(8.dp)); Text("リプレイバッファ（直近だけ保持）") }
+                    if (o.replay) LabeledSlider("保持する秒数", o.replaySeconds.toFloat(), 15f..600f) { o = o.copy(replaySeconds = it.toInt()) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("保存先: " + o.outDir.ifBlank { "ビデオ\\YukkuriStudio" }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { state.launch { state.platform.pickDirectory("録画の保存先")?.let { o = o.copy(outDir = it) } } }) { Text("変更") }
+                    }
+                }
+                Text("ショートカット: Ctrl+Shift+F9 で録画開始/停止、Ctrl+Shift+F10 でリプレイ保存（他のアプリを操作中でも使えます）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                st.error?.let { Text("エラー: $it", color = MaterialTheme.colorScheme.error) }
+                st.lastFile?.let { f ->
+                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(f.substringAfterLast('\\').substringAfterLast('/'), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { state.addVideoToTimeline(f); onClose() }) { Text("タイムラインに追加") }
+                            TextButton(onClick = { state.platform.reveal(f) }) { Text("開く") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                !st.recording -> Button(onClick = { state.recordOptions = o; state.startRecording() }, shapes = ButtonDefaults.shapes()) {
+                    Icon(Icons.Filled.FiberManualRecord, null); Spacer(Modifier.width(6.dp)); Text(if (o.replay) "リプレイ記録を開始" else "録画開始")
+                }
+                st.replay -> Row {
+                    FilledTonalButton(onClick = { state.saveReplay() }) { Text("今のリプレイを保存") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { state.stopRecording() }) { Text("停止") }
+                }
+                else -> Button(onClick = { state.stopRecording() }, shapes = ButtonDefaults.shapes()) { Icon(Icons.Filled.Stop, null); Spacer(Modifier.width(6.dp)); Text("停止して保存") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("閉じる") } },
+    )
+}
+
+/** Shown when a project references files that no longer exist. */
+@Composable
+fun RelinkDialog(state: AppState) {
+    AlertDialog(
+        onDismissRequest = { state.missingFiles = emptyList() },
+        icon = { Icon(Icons.Filled.LinkOff, null) },
+        title = { Text("見つからないファイルがあります") },
+        text = {
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("移動・名前変更・削除されたか、外付けドライブが外れている可能性があります。", style = MaterialTheme.typography.bodySmall)
+                state.missingFiles.forEach { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(f, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                        TextButton(onClick = {
+                            state.launch {
+                                val ext = f.substringAfterLast('.', "").lowercase()
+                                state.platform.pickOpen("「${f.substringAfterLast('\\').substringAfterLast('/')}」の新しい場所", if (ext.isBlank()) emptyList() else listOf(ext))?.let { state.relink(f, it) }
+                            }
+                        }) { Text("場所を指定") }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { state.launch { state.platform.pickDirectory("ファイルを探すフォルダ")?.let { state.autoRelink(it) } } }) { Text("フォルダから自動で探す") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { state.autoRelink() }) { Text("プロジェクトの近くを探す") }
+                TextButton(onClick = { state.missingFiles = emptyList() }) { Text("あとで") }
+            }
+        },
+    )
+}

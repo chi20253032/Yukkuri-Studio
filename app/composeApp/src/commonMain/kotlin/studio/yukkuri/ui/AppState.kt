@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import studio.yukkuri.data.*
 
@@ -53,6 +54,24 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
     var aiThinking by mutableStateOf(false)
 
     var exportStatus by mutableStateOf<ExportStatus?>(null)
+
+    // files that could not be found when the project was opened
+    var missingFiles by mutableStateOf<List<String>>(emptyList())
+
+    // AI options
+    var aiPartial by mutableStateOf(false)
+    var aiStaged by mutableStateOf(false)
+    var aiPolish by mutableStateOf(false)
+    var aiPendingDiff by mutableStateOf<List<List<String>>>(emptyList())
+
+    // recorder
+    var showRecorder by mutableStateOf(false)
+    var recordOptions by mutableStateOf(RecordOptions())
+    var recordStatus by mutableStateOf(RecordStatus())
+    private var recordJob: Job? = null
+
+    val gpu: GpuInfo?
+        get() = info?.get("gpu")?.let { runCatching { YkJson.decodeFromJsonElement(GpuInfo.serializer(), it) }.getOrNull() }
 
     private var renderJob: Job? = null
     private var playJob: Job? = null
@@ -156,8 +175,27 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         cmd("open", mapOf("path" to str(path)))
         time = 0.0
         aiChat.clear()
+        project?.aiHistory?.let { aiChat.addAll(it) }
         screen = Screen.Editor
+        checkMissing()
         cmd("synth_all")
+    }
+
+    suspend fun checkMissing() {
+        val r = runCatching { core.call("missing_files") }.getOrNull() ?: return
+        missingFiles = r["missing"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+    }
+
+    fun autoRelink(dir: String? = null) = launch("ファイルを探しています…") {
+        val r = core.call("auto_relink", mapOf("dir" to str(dir)))
+        applyState(r)
+        missingFiles = r["missing"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+        toast("${r["fixed"]?.jsonPrimitive?.content ?: 0} 件のファイルを見つけました")
+    }
+
+    fun relink(from: String, to: String) = launch {
+        applyState(core.call("relink", mapOf("from" to str(from), "to" to str(to))))
+        checkMissing()
     }
 
     fun goHome() = launch {
@@ -294,14 +332,24 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         aiThinking = true
         scope.launch {
             try {
-                val r = core.call("ai_chat", mapOf("history" to enc(history), "message" to str(message)))
+                // partial edit: the selected timeline item → its line in the script
+                val lines = if (aiPartial && selected != null) {
+                    val m = core.call("script_get")["lines"]?.jsonObject
+                    listOfNotNull(m?.get(selected!!)?.jsonPrimitive?.content?.toIntOrNull())
+                } else emptyList()
+                if (aiPartial && lines.isEmpty()) toast("部分修正：タイムラインで直したいセリフを選んでください（今回は全体を対象にします）")
+                val opt = AiOptions(onlyLines = lines, staged = aiStaged, polish = aiPolish)
+                val r = core.call("ai_chat", mapOf("history" to enc(history), "message" to str(message), "options" to enc(opt)))
                 val res = YkJson.decodeFromJsonElement(AiResult.serializer(), r)
                 val text = buildString {
+                    res.outline?.let { append("【構成案】\n$it\n\n") }
                     append(res.explanation.ifBlank { if (res.script != null) "台本を作成しました。" else "" })
                     if (res.attempts > 1) append("\n（検証エラーを自動修正しました: ${res.attempts - 1} 回）")
+                    if (lines.isNotEmpty()) append("\n（${lines.joinToString()} 行目だけを修正）")
                 }
-                aiChat.add(ChatMessage("assistant", text + (res.script?.let { "\n```ykscript\n$it\n```" } ?: "")))
+                aiChat.add(ChatMessage("assistant", text))
                 aiPendingScript = res.script
+                aiPendingDiff = res.diff
             } catch (e: Exception) {
                 aiChat.add(ChatMessage("assistant", "⚠ ${e.message}"))
             } finally {
@@ -310,11 +358,49 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         }
     }
 
+    // ---------- recorder ----------
+    fun startRecording() = launch {
+        val r = core.call("rec_start", mapOf("options" to enc(recordOptions)))
+        recordStatus = YkJson.decodeFromJsonElement(RecordStatus.serializer(), r)
+        pollRecorder()
+    }
+
+    fun pollRecorder() {
+        recordJob?.cancel()
+        recordJob = scope.launch {
+            while (isActive) {
+                val st = runCatching { YkJson.decodeFromJsonElement(RecordStatus.serializer(), core.call("rec_status")) }.getOrNull() ?: break
+                val wasRecording = recordStatus.recording
+                recordStatus = st
+                if (wasRecording && !st.recording) {
+                    st.lastFile?.let { toast("録画を保存しました: $it") }
+                    st.error?.let { toast("録画エラー: $it") }
+                }
+                delay(500)
+            }
+        }
+    }
+
+    fun stopRecording() = launch("録画を保存中…") {
+        val r = core.call("rec_stop")
+        r["file"]?.jsonPrimitive?.let { if (it.isString) toast("録画を保存しました: ${it.content}") }
+        recordStatus = YkJson.decodeFromJsonElement(RecordStatus.serializer(), core.call("rec_status"))
+    }
+
+    fun saveReplay() = launch("リプレイを保存中…") {
+        val r = core.call("rec_replay")
+        toast("リプレイを保存しました: ${r["file"]?.jsonPrimitive?.content}")
+        recordStatus = YkJson.decodeFromJsonElement(RecordStatus.serializer(), core.call("rec_status"))
+    }
+
+    fun addVideoToTimeline(path: String) = run("add_video", mapOf("path" to str(path), "start" to num(time)), "動画を追加中…")
+
     fun applyAiScript() {
         val s = aiPendingScript ?: return
         launch("AIの台本を適用中…") {
             cmd("script_apply", mapOf("script" to str(s)))
             aiPendingScript = null
+            aiPendingDiff = emptyList()
             time = 0.0
             toast("AIの台本を適用しました（元に戻す: Ctrl+Z）")
         }

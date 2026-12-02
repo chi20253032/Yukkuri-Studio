@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -131,7 +132,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                     Inspector(state, Modifier.width(320.dp).fillMaxHeight())
                 }
             }
-            Timeline(state, Modifier.fillMaxWidth().height(36.dp + 18.dp + 28.dp * 7 + 8.dp))
+            Timeline(state, Modifier.fillMaxWidth().height(36.dp + 18.dp + 28.dp * 8 + 8.dp))
         }
         }
     }
@@ -140,6 +141,8 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     if (showProject) ProjectSettingsDialog(state) { showProject = false }
     if (showReplace) ReplaceDialog(state) { showReplace = false }
     editCharacter?.let { c -> CharacterDialog(state, c) { editCharacter = null } }
+    if (state.showRecorder) RecorderDialog(state) { state.showRecorder = false }
+    if (state.missingFiles.isNotEmpty()) RelinkDialog(state)
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -200,7 +203,7 @@ private fun PreviewPane(state: AppState, modifier: Modifier, compact: Boolean = 
 private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, modifier: Modifier) {
     val p = state.project ?: return
     Surface(modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.padding(12.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp).fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("キャラクター", style = MaterialTheme.typography.titleSmall)
             p.characters.forEach { c ->
                 ListItem(
@@ -211,7 +214,16 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
                             Text(c.name.take(1), color = Color.White)
                         }
                     },
-                    trailingContent = { IconButton(onClick = { onEditCharacter(c) }) { Icon(Icons.Filled.Edit, "編集") } },
+                    trailingContent = {
+                        Row {
+                            val visible = p.characterVisible(c.id, state.time)
+                            IconButton(onClick = {
+                                // show/hide the portrait from the playhead on (voice & subtitles continue)
+                                state.addItem(Item(id = "", layer = Layers.SCENE, start = state.time, duration = 0.1, kind = ItemKind.Visibility(c.id, !visible)))
+                            }) { Icon(if (visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (visible) "立ち絵を隠す" else "立ち絵を表示") }
+                            IconButton(onClick = { onEditCharacter(c) }) { Icon(Icons.Filled.Edit, "編集") }
+                        }
+                    },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clip(RoundedCornerShape(16.dp)),
                 )
@@ -238,6 +250,12 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
                 state.platform.pickOpen("背景画像を選択", listOf("png", "jpg", "jpeg", "webp"))?.let {
                     state.addItem(state.newItemAt(ItemKind.Bg(Background.Image(it)), Layers.BACKGROUND, 1.0).copy(animIn = Anim.None, animOut = Anim.None))
                 }
+            }
+            AddButton(Icons.Filled.VideoFile, "動画") {
+                state.platform.pickOpen("動画を選択", listOf("mp4", "mov", "mkv", "webm", "avi", "m4v"))?.let { state.addVideoToTimeline(it) }
+            }
+            if (state.platform.isDesktop) {
+                AddButton(Icons.Filled.FiberManualRecord, if (state.recordStatus.recording) "録画中…" else "画面を録画") { state.showRecorder = true }
             }
             AddButton(Icons.Filled.MusicNote, "BGM") {
                 state.platform.pickOpen("BGM を選択", listOf("mp3", "wav", "ogg", "m4a", "flac"))?.let {
