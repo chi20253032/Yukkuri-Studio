@@ -280,6 +280,7 @@ fun InputBar(state: AppState) {
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
             horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
+            maxItemsInEachRow = if (compact) 2 else Int.MAX_VALUE,
         ) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                 p.characters.forEachIndexed { i, c ->
@@ -317,7 +318,7 @@ fun InputBar(state: AppState) {
                 placeholder = { Text(if (compact) "セリフを入力" else "セリフを入力して Enter（{漢字|よみ} で読み指定、Tab で話者切替）", maxLines = 1) },
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.weight(1f).widthIn(min = 180.dp).onPreviewKeyEvent { e ->
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when {
                         e.key == Key.Enter || e.key == Key.NumPadEnter -> {
@@ -390,7 +391,7 @@ private fun CompactEditor(state: AppState, onEditCharacter: (Character) -> Unit)
 private fun PrimaryTabRowCompat(tab: Int, onTab: (Int) -> Unit) {
     PrimaryTabRow(selectedTabIndex = tab) {
         listOf("タイムライン", "プロパティ", "素材", "AI").forEachIndexed { i, t ->
-            Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(t) })
+            Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium) })
         }
     }
 }
