@@ -1,0 +1,27 @@
+name: release-cleanup
+
+# Deletes old per-build pre-releases and CI-log releases (and tags); keeps v* releases.
+on:
+  push:
+    branches: ["claude/**", main]
+    paths: [".github/workflows/release-cleanup.yml", "RELEASE_VERSION"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/releases?per_page=100" --jq '.[] | "\(.id) \(.tag_name)"' | while read -r id tag; do
+            case "$tag" in build-*|android-build-*|ci-logs-*) echo "delete release $tag"; gh api -X DELETE "repos/$REPO/releases/$id" || true ;; esac
+          done
+          gh api "repos/$REPO/git/matching-refs/tags/" --jq '.[].ref' | while read -r ref; do
+            case "$ref" in refs/tags/build-*|refs/tags/android-build-*|refs/tags/ci-logs-*) echo "delete $ref"; gh api -X DELETE "repos/$REPO/git/${ref#refs/}" || true ;; esac
+          done
+          gh api "repos/$REPO/releases" --jq '.[].tag_name'
