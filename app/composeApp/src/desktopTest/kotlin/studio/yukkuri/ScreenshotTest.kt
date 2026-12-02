@@ -31,12 +31,12 @@ class ScreenshotTest {
         }
         var state: AppState? = null
         setContent { App(DesktopPlatform) { state = it } }
-        waitUntil(10_000) { state?.info != null }
+        waitUntil(timeoutMillis = 10_000) { state?.info != null }
         shot("1-home")
 
         val s = state!!
         s.newProject("explainer", "量子コンピュータを3分で解説")
-        waitUntil(10_000) { s.project != null }
+        waitUntil(timeoutMillis = 10_000) { s.project != null }
         val lines = listOf(
             Triple("marisa", Expression.Smug, "今日は{量子|りょうし}コンピュータを解説するぜ！"),
             Triple("reimu", Expression.Surprised, "なんだか難しそうね…"),
@@ -49,11 +49,11 @@ class ScreenshotTest {
             s.inputExpression = e
             s.selected = null
             s.addLine(t)
-            waitUntil(20_000) { s.project!!.lines.size == before + 1 && s.busy == null }
+            waitUntil(timeoutMillis = 20_000) { s.project!!.lines.size == before + 1 && s.busy == null }
         }
         s.selected = null
         s.seek(s.project!!.lines[1].start + 0.4)
-        waitUntil(10_000) { s.preview != null }
+        waitUntil(timeoutMillis = 10_000) { s.preview != null }
         shot("2-editor")
 
         s.selected = s.project!!.lines[0].id
