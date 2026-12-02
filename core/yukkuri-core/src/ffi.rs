@@ -37,6 +37,10 @@ pub unsafe extern "C" fn yk_call(json_cmd: *const c_char) -> *mut c_char {
             yk_init(std::ptr::null());
         }
         let g = ENGINE.read().unwrap();
+        if cmd["cmd"] == "pick_file" {
+            // modal OS dialog: must not hold the engine lock
+            return crate::dialog::pick(&cmd);
+        }
         if cmd["cmd"] == "ai_chat" {
             // the network round-trip must not block preview rendering: release the lock meanwhile
             let (cfg, current) = {

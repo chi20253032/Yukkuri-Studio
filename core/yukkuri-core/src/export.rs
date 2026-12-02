@@ -33,7 +33,7 @@ impl Default for ExportOptions {
     fn default() -> Self {
         ExportOptions {
             path: "output.mp4".into(),
-            encoder: "libx264".into(),
+            encoder: "auto".into(),
             crf: 18,
             width: None,
             height: None,
@@ -95,6 +95,19 @@ pub fn available_encoders() -> Vec<String> {
         .collect()
 }
 
+/// "auto" → best hardware H.264 encoder that works here, else libx264.
+pub fn resolve_encoder(enc: &str) -> String {
+    if enc != "auto" {
+        return enc.to_string();
+    }
+    use once_cell::sync::Lazy;
+    static BEST: Lazy<String> = Lazy::new(|| {
+        let av = available_encoders();
+        ["h264_nvenc", "h264_qsv", "h264_amf"].iter().find(|e| av.iter().any(|a| a == *e)).map(|s| s.to_string()).unwrap_or_else(|| "libx264".into())
+    });
+    BEST.clone()
+}
+
 fn encoder_args(enc: &str, crf: u32) -> Vec<String> {
     let q = crf.to_string();
     let v: Vec<&str> = match enc {
@@ -146,7 +159,7 @@ pub fn youtube_chapters(project: &Project) -> String {
 }
 
 pub fn load_external_audio(project: &Project) -> HashMap<String, audio::Clip> {
-    let mut m = HashMap::new();
+    let mut m: HashMap<String, audio::Clip> = crate::video::project_video_audio(project).into_iter().map(|(k, (c, _))| (k, c)).collect();
     for it in &project.items {
         if let ItemKind::Bgm { path, .. } | ItemKind::Se { path, .. } = &it.kind {
             if !m.contains_key(path) {
@@ -188,16 +201,25 @@ pub fn export(
     let out = Path::new(&opt.path);
     if let Some(d) = out.parent() {
         if !d.as_os_str().is_empty() {
-            std::fs::create_dir_all(d).ok();
+            std::fs::create_dir_all(d).map_err(|e| crate::files::friendly(d, &e))?;
+            // fail early with a clear message instead of an FFmpeg error at the end
+            let probe = d.join(format!(".yk-write-test-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&probe, b"").map_err(|e| crate::files::friendly(d, &e))?;
+            let _ = std::fs::remove_file(probe);
         }
     }
+    let encoder = resolve_encoder(&opt.encoder);
+    let use_yuv = (crate::gpu::active() || std::env::var("YK_FORCE_GPU").is_ok()) && w % 8 == 0 && h % 2 == 0 && !encoder.contains("prores") && !encoder.contains("265") && !encoder.contains("hevc") && !encoder.contains("av1");
     let mut args: Vec<String> = vec![
         "-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(),
-        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
+        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), (if use_yuv { "yuv420p" } else { "rgba" }).into(),
         "-s".into(), format!("{w}x{h}"), "-r".into(), fps.to_string(), "-i".into(), "-".into(),
         "-i".into(), tmp.to_string_lossy().into(),
     ];
-    args.extend(encoder_args(&opt.encoder, opt.crf));
+    if use_yuv {
+        args.extend(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"].map(String::from));
+    }
+    args.extend(encoder_args(&encoder, opt.crf));
     let is_mov = opt.path.to_lowercase().ends_with(".mov");
     if is_mov && opt.encoder == "prores_ks" {
         args.extend(["-c:a", "pcm_s16le"].map(String::from));
@@ -227,7 +249,13 @@ pub fn export(
             break;
         }
         let end = (f + batch).min(total);
-        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| to_rgba(&renderer.render(&ctx, i as f64 / fps as f64, w, h))).collect();
+        let mut frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| to_rgba(&renderer.render(&ctx, i as f64 / fps as f64, w, h))).collect();
+        if use_yuv {
+            // GPU colour conversion (RGBA → YUV420p BT.709); CPU fallback per frame
+            for fr in frames.iter_mut() {
+                *fr = crate::gpu::rgba_to_yuv420(fr, w as usize, h as usize).0;
+            }
+        }
         for fr in frames {
             if let Err(e) = stdin.write_all(&fr) {
                 err = Some(format!("ffmpeg への書き込みに失敗: {e}"));

@@ -22,6 +22,8 @@ rayon = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 ureq = { version = "2", features = ["json", "tls"] }
 once_cell = "1"
+wgpu = "24"
+pollster = "0.4"
 lindera = { version = "7.2", features = ["embed-ipadic"], optional = true }
 
 [dev-dependencies]
@@ -29,3 +31,5 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.15"
+rfd = "0.15"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }

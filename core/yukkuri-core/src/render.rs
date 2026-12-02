@@ -191,6 +191,17 @@ struct ImageCache {
 pub struct Renderer {
     pub fonts: Fonts,
     images: Mutex<ImageCache>,
+    pub video: crate::video::VideoCache,
+    video_sizes: Mutex<HashMap<String, Option<(u32, u32)>>>,
+    extra_fonts: Mutex<HashMap<String, Option<Arc<FontVec>>>>,
+}
+
+/// Extra text options (subtitle styles).
+#[derive(Clone, Default)]
+pub struct TextOpts {
+    pub font: Option<Arc<FontVec>>,
+    /// line height multiplier (0 = default 1.25)
+    pub line_mul: f32,
 }
 
 pub struct FrameContext<'a> {
@@ -200,7 +211,13 @@ pub struct FrameContext<'a> {
 
 impl Renderer {
     pub fn new() -> Renderer {
-        Renderer { fonts: Fonts::load(), images: Mutex::new(ImageCache::default()) }
+        Renderer {
+            fonts: Fonts::load(),
+            images: Mutex::new(ImageCache::default()),
+            video: Default::default(),
+            video_sizes: Mutex::new(HashMap::new()),
+            extra_fonts: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn image(&self, path: &str) -> Option<Arc<Pixmap>> {
@@ -227,6 +244,28 @@ impl Renderer {
 
     pub fn clear_cache(&self) {
         self.images.lock().unwrap().map.clear();
+        self.video.clear();
+        self.video_sizes.lock().unwrap().clear();
+    }
+
+    /// Load (and cache) a font file; None when it cannot be read.
+    pub fn font_file(&self, path: &str) -> Option<Arc<FontVec>> {
+        let mut m = self.extra_fonts.lock().unwrap();
+        m.entry(path.to_string())
+            .or_insert_with(|| std::fs::read(path).ok().and_then(|b| FontVec::try_from_vec_and_index(b, 0).ok()).map(Arc::new))
+            .clone()
+    }
+
+    fn video_size(&self, path: &str) -> Option<(u32, u32)> {
+        let mut m = self.video_sizes.lock().unwrap();
+        *m.entry(path.to_string()).or_insert_with(|| crate::video::probe_size(path))
+    }
+
+    /// Width of a single line of text.
+    pub fn text_width(&self, font: Option<&FontVec>, text: &str, size: f32) -> f32 {
+        let Some(font) = font.or(self.fonts.main.as_ref()) else { return 0.0 };
+        let sf = font.as_scaled(PxScale::from(size));
+        text.chars().map(|c| sf.h_advance(font.glyph_id(c))).sum()
     }
 
     /// Render a frame at time `t` with output size w×h.
@@ -250,6 +289,34 @@ impl Renderer {
         let mut active: Vec<&Item> = p.items.iter().filter(|i| i.active(t)).collect();
         active.sort_by_key(|i| i.layer);
         for it in &active {
+            if let ItemKind::Video { path, x, y, scale, trim, speed, .. } = &it.kind {
+                let (a, dx, dy, s) = anim_state(it, t);
+                let ih = (scale * s * hf).max(2.0);
+                let (vw, vh) = self.video_size(path).unwrap_or((16, 9));
+                let iw = (ih * vw as f32 / vh.max(1) as f32).max(2.0);
+                let cx = x * wf + dx * hf;
+                let cy = y * hf + dy * hf;
+                // decode at the drawn size (even, capped) to keep it light
+                let dw = ((iw as u32).min(3840) & !1).max(2);
+                let dh = ((ih as u32).min(2160) & !1).max(2);
+                match self.video.frame(path, *trim, *speed, t - it.start, ctx.project.settings.fps as f64, dw, dh) {
+                    Some(fr) => {
+                        if let Some(mut vp) = Pixmap::new(fr.w, fr.h) {
+                            vp.data_mut().copy_from_slice(&fr.rgba);
+                            let tr = Transform::from_row(iw / fr.w as f32, 0.0, 0.0, ih / fr.h as f32, cx - iw / 2.0, cy - ih / 2.0);
+                            let pp = PixmapPaint { opacity: a, quality: FilterQuality::Bilinear, ..Default::default() };
+                            pm.draw_pixmap(0, 0, vp.as_ref(), &pp, tr, None);
+                        }
+                    }
+                    None => {
+                        // no decoder (e.g. Android without FFmpeg): placeholder
+                        if let Some(r) = Rect::from_xywh(cx - iw / 2.0, cy - ih / 2.0, iw, ih) {
+                            pm.fill_rect(r, &paint(Rgba(30, 30, 40, 220), a), Transform::identity(), None);
+                            self.draw_text_block(&mut pm, &["▶ 動画".to_string()], (cx, cy), ih * 0.15, &|_| Rgba::WHITE, Rgba::BLACK, 0.0, a, None);
+                        }
+                    }
+                }
+            }
             if let ItemKind::Image { path, x, y, scale } = &it.kind {
                 if let Some(img) = self.image(path) {
                     let (a, dx, dy, s) = anim_state(it, t);
@@ -267,7 +334,7 @@ impl Renderer {
         // characters
         let speaking = active.iter().find(|i| i.as_line().is_some()).copied();
         for ch in &p.characters {
-            if ch.side == Side::Hidden {
+            if !p.character_visible(&ch.id, t) {
                 continue;
             }
             // current expression = last line of this character that has started
@@ -459,12 +526,21 @@ impl Renderer {
     /// Draw lines of text centered at `center` with outline. `fill(i)` gives the color of char i.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text_block(&self, pm: &mut Pixmap, lines: &[String], center: (f32, f32), size: f32, fill: &dyn Fn(usize) -> Rgba, outline: Rgba, outline_w: f32, alpha: f32, reveal: Option<(usize, f32)>) {
-        let Some(font) = &self.fonts.main else { return };
+        self.draw_text_ex(pm, lines, center, size, fill, outline, outline_w, alpha, reveal, &TextOpts::default());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_ex(&self, pm: &mut Pixmap, lines: &[String], center: (f32, f32), size: f32, fill: &dyn Fn(usize) -> Rgba, outline: Rgba, outline_w: f32, alpha: f32, reveal: Option<(usize, f32)>, opts: &TextOpts) {
+        let font: &FontVec = match (&opts.font, &self.fonts.main) {
+            (Some(f), _) => f.as_ref(),
+            (None, Some(f)) => f,
+            _ => return,
+        };
         if alpha <= 0.0 || size < 1.0 {
             return;
         }
         let sf = font.as_scaled(PxScale::from(size));
-        let line_h = size * 1.25;
+        let line_h = size * if opts.line_mul > 0.0 { opts.line_mul } else { 1.25 };
         let widths: Vec<f32> = lines.iter().map(|l| l.chars().map(|c| sf.h_advance(font.glyph_id(c))).sum()).collect();
         let bw = widths.iter().fold(0.0f32, |a, b| a.max(*b));
         let bh = line_h * lines.len() as f32;
@@ -583,42 +659,53 @@ impl Renderer {
         let st = &p.settings.subtitle;
         let (w, h) = (pm.width() as f32, pm.height() as f32);
         let ch = p.character(&line.character);
-        let text = kana::display_text(&line.text);
+        // "\n" (typed as backslash-n) forces a line break
+        let src_text = line.text.replace("\\n", "\n");
+        let text = kana::display_text(&src_text);
         let lines = wrap_text(&text, st.max_chars);
         let size = st.size * h;
-        let box_h = size * 1.25 * lines.len() as f32 + size * 0.8;
+        let line_mul = if st.line_spacing > 0.5 { st.line_spacing } else { 1.25 };
+        let ruby_space = if st.ruby && src_text.contains('|') { size * 0.45 } else { 0.0 };
+        let box_h = size * line_mul * lines.len() as f32 + size * 0.8 + ruby_space;
         let box_w = (w * 0.52).max(w - 2.0 * h * 0.42 * 1.1);
         let box_w = box_w.min(w * 0.9);
         let since = (t - it.start) as f32;
         let a = (since / 0.12).min(1.0);
-        let y0 = h - box_h - h * 0.03 + (1.0 - a) * h * 0.01;
-        if let Some(r) = Rect::from_xywh((w - box_w) / 2.0, y0, box_w, box_h) {
-            let mut pb = PathBuilder::new();
-            let rad = size * 0.4;
-            rounded_rect(&mut pb, r, rad);
-            if let Some(path) = pb.finish() {
-                pm.fill_path(&path, &paint(st.box_color, a), FillRule::Winding, Transform::identity(), None);
-                let accent = ch.map(|c| c.outline).unwrap_or(Rgba::BLACK);
-                let mut s = Stroke::default();
-                s.width = (h * 0.004).max(1.0);
-                pm.stroke_path(&path, &paint(accent, a * 0.9), &s, Transform::identity(), None);
-            }
-            // speaker name tag
-            if let Some(c) = ch {
-                let ns = size * 0.55;
-                let tag_w = ns * (c.name.chars().count() as f32 + 1.2);
-                if let Some(tr) = Rect::from_xywh((w - box_w) / 2.0 + size * 0.5, y0 - ns * 0.75, tag_w, ns * 1.4) {
-                    let mut pb = PathBuilder::new();
-                    rounded_rect(&mut pb, tr, ns * 0.5);
-                    if let Some(path) = pb.finish() {
-                        pm.fill_path(&path, &paint(c.outline, a), FillRule::Winding, Transform::identity(), None);
-                    }
-                    self.draw_text_block(pm, &[c.name.clone()], (tr.x() + tag_w / 2.0, tr.y() + ns * 0.7), ns, &|_| Rgba::WHITE, c.outline, 0.0, a, None);
+        let y0 = h - box_h - h * st.bottom.clamp(0.0, 0.8) + (1.0 - a) * h * 0.01;
+        let accent = ch.map(|c| c.outline).unwrap_or(Rgba::BLACK);
+        let (bx, bwid) = if st.box_style == "band" { (0.0, w) } else { ((w - box_w) / 2.0, box_w) };
+        if st.box_style != "none" {
+            if let Some(r) = Rect::from_xywh(bx, y0, bwid, box_h) {
+                let mut pb = PathBuilder::new();
+                if st.box_style == "band" {
+                    pb.push_rect(r);
+                } else {
+                    rounded_rect(&mut pb, r, size * 0.4);
+                }
+                if let Some(path) = pb.finish() {
+                    pm.fill_path(&path, &paint(st.box_color, a), FillRule::Winding, Transform::identity(), None);
+                    let mut s = Stroke::default();
+                    s.width = (h * 0.004).max(1.0);
+                    pm.stroke_path(&path, &paint(accent, a * 0.9), &s, Transform::identity(), None);
                 }
             }
         }
+        // speaker name tag
+        if let Some(c) = ch {
+            let ns = size * 0.55;
+            let tag_w = ns * (c.name.chars().count() as f32 + 1.2);
+            let tx = if st.box_style == "band" { (w - box_w) / 2.0 } else { bx } + size * 0.5;
+            if let Some(tr) = Rect::from_xywh(tx, y0 - ns * 0.75, tag_w, ns * 1.4) {
+                let mut pb = PathBuilder::new();
+                rounded_rect(&mut pb, tr, ns * 0.5);
+                if let Some(path) = pb.finish() {
+                    pm.fill_path(&path, &paint(c.outline, a), FillRule::Winding, Transform::identity(), None);
+                }
+                self.draw_text_block(pm, &[c.name.clone()], (tr.x() + tag_w / 2.0, tr.y() + ns * 0.7), ns, &|_| Rgba::WHITE, c.outline, 0.0, a, None);
+            }
+        }
         let fillc = ch.map(|c| c.color).unwrap_or(Rgba::WHITE);
-        let outl = ch.map(|c| c.outline).unwrap_or(Rgba::BLACK);
+        let outl = accent;
         // emphasised character ranges
         let mut emph = vec![false; text.chars().count()];
         for e in &line.emphasis {
@@ -651,7 +738,51 @@ impl Renderer {
         let yellowish = fillc.0 > 200 && fillc.1 > 170 && fillc.2 < 140;
         let emph_c = if yellowish { Rgba(255, 110, 90, 255) } else { Rgba(255, 230, 60, 255) };
         let fill = move |i: usize| if emph.get(i).copied().unwrap_or(false) { emph_c } else { fillc };
-        self.draw_text_block(pm, &lines, (w / 2.0, y0 + box_h / 2.0), size, &fill, outl, st.outline_width * h, a, reveal);
+        let opts = TextOpts { font: st.font.as_deref().and_then(|f| self.font_file(f)), line_mul };
+        let center = (w / 2.0, y0 + ruby_space + (box_h - ruby_space) / 2.0);
+        let ow = st.outline_width * h;
+        if st.shadow > 0.0 {
+            let d = st.shadow * h;
+            let sh = Rgba(0, 0, 0, 160);
+            self.draw_text_ex(pm, &lines, (center.0 + d, center.1 + d), size, &|_| sh, sh, ow + st.outline2_width * h, a * 0.8, None, &opts);
+        }
+        if st.outline2_width > 0.0 {
+            let c2 = st.outline2_color;
+            self.draw_text_ex(pm, &lines, center, size, &|_| c2, c2, ow + st.outline2_width * h, a, None, &opts);
+        }
+        self.draw_text_ex(pm, &lines, center, size, &fill, outl, ow, a, reveal, &opts);
+        // ruby (readings) above {漢字|よみ} segments
+        if ruby_space > 0.0 {
+            let parsed = kana::parse_markup(&src_text);
+            let rs = size * 0.42;
+            let font = opts.font.as_deref();
+            let line_h = size * line_mul;
+            let top = center.1 - line_h * lines.len() as f32 / 2.0;
+            // char offset of each wrapped line
+            let mut starts = vec![];
+            let mut acc = 0usize;
+            for l in &lines {
+                starts.push(acc);
+                acc += l.chars().count();
+            }
+            let mut pos = 0usize;
+            for (surf, reading) in &parsed.segments {
+                let n = surf.chars().count();
+                if let Some(r) = reading {
+                    if let Some(li) = starts.iter().rposition(|s| *s <= pos) {
+                        let l = &lines[li];
+                        let off = pos - starts[li];
+                        let lw = self.text_width(font, l, size);
+                        let pre: String = l.chars().take(off).collect();
+                        let seg: String = l.chars().skip(off).take(n).collect();
+                        let x = center.0 - lw / 2.0 + self.text_width(font, &pre, size) + self.text_width(font, &seg, size) / 2.0;
+                        let y = top + li as f32 * line_h + (line_h - size) / 2.0 - rs * 0.55;
+                        self.draw_text_ex(pm, &[r.clone()], (x, y), rs, &|_| fillc, outl, rs * 0.12, a, None, &opts);
+                    }
+                }
+                pos += n;
+            }
+        }
     }
 }
 

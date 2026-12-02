@@ -2,8 +2,11 @@
 
 pub mod ai;
 pub mod audio;
+pub mod dialog;
 pub mod engine;
 pub mod export;
+pub mod files;
+pub mod gpu;
 #[cfg(target_os = "android")]
 pub mod export_android;
 pub mod ffi;
@@ -12,6 +15,7 @@ pub mod model;
 pub mod playback;
 pub mod render;
 pub mod script;
+pub mod video;
 pub mod voice;
 
 use std::path::PathBuf;

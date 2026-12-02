@@ -161,7 +161,18 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                 let a = args(&tokenize(tail)?);
                 match cmd {
                     "project" => {
-                        a.check(&["title", "width", "height", "fps", "gap", "lufs", "ducking", "karaoke"])?;
+                        a.check(&["title", "width", "height", "fps", "gap", "lufs", "ducking", "karaoke", "subtitle", "ruby", "font"])?;
+                        if let Some(name) = a.kv.get("subtitle") {
+                            let k = p.settings.subtitle.karaoke;
+                            p.settings.subtitle = SubtitleStyle::preset(name);
+                            p.settings.subtitle.karaoke = k;
+                        }
+                        if let Some(r) = a.kv.get("ruby") {
+                            p.settings.subtitle.ruby = r == "true" || r == "on";
+                        }
+                        if let Some(f) = a.kv.get("font") {
+                            p.settings.subtitle.font = Some(f.clone());
+                        }
                         if let Some(t) = a.kv.get("title") {
                             p.name = t.clone();
                         }
@@ -319,6 +330,39 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         if !has_dur {
                             open_until_scene.push(p.items.len() - 1);
                         }
+                    }
+                    "video" => {
+                        a.check(&["duration", "anim", "out", "x", "y", "scale", "trim", "speed", "volume"])?;
+                        let path = a.pos.first().ok_or("@video にはファイルパスが必要です")?.clone();
+                        let speed = (a.f("speed", 1.0)? as f32).clamp(0.25, 4.0);
+                        let trim = a.f("trim", 0.0)?;
+                        let dur = match a.kv.get("duration") {
+                            Some(_) => a.f("duration", 5.0)?,
+                            None => crate::video::probe_duration(&path).map(|d| ((d - trim) / speed as f64).max(0.1)).unwrap_or(5.0),
+                        };
+                        let mut it = Item::new(
+                            layers::VIDEO,
+                            cursor,
+                            dur,
+                            ItemKind::Video {
+                                path,
+                                x: a.f("x", 0.5)? as f32,
+                                y: a.f("y", 0.42)? as f32,
+                                scale: a.f("scale", 0.6)? as f32,
+                                trim: a.f("trim", 0.0)?.max(0.0),
+                                speed,
+                                volume: a.f("volume", 1.0)? as f32,
+                            },
+                        );
+                        it.anim_in = if a.kv.contains_key("anim") { a.anim("anim")? } else { Anim::Fade };
+                        it.anim_out = if a.kv.contains_key("out") { a.anim("out")? } else { Anim::Fade };
+                        p.items.push(it);
+                    }
+                    "hide" | "show" => {
+                        let id = a.pos.first().ok_or(format!("@{cmd} にはキャラクターIDが必要です"))?.clone();
+                        let ch = p.characters.iter().find(|c| c.id == id || c.name == id).ok_or(format!("未定義のキャラクター {id}"))?;
+                        let character = ch.id.clone();
+                        p.items.push(Item::new(layers::SCENE, cursor, 0.1, ItemKind::Visibility { character, visible: cmd == "show" }));
                     }
                     "wait" => {
                         let s: f64 = a.pos.first().map(|v| v.trim_end_matches('s').parse().map_err(|_| format!("@wait の秒数が不正: {v}"))).transpose()?.unwrap_or(1.0);
@@ -496,6 +540,11 @@ pub fn to_script(p: &Project) -> String {
             ItemKind::Bgm { path, volume } => s.push_str(&format!("@bgm {} volume={}\n", q(path), num(*volume as f64))),
             ItemKind::Se { path, volume } => s.push_str(&format!("@se {} volume={}\n", q(path), num(*volume as f64))),
             ItemKind::Scene { title, transition } => s.push_str(&format!("@scene {} transition={}\n", q(title), transition.name())),
+            ItemKind::Video { path, x, y, scale, trim, speed, volume } => s.push_str(&format!(
+                "@video {} duration={} x={} y={} scale={} trim={} speed={} volume={}{}\n",
+                q(path), num(it.duration), num(*x as f64), num(*y as f64), num(*scale as f64), num(*trim), num(*speed as f64), num(*volume as f64), anims(it, Anim::Fade, Anim::Fade)
+            )),
+            ItemKind::Visibility { character, visible } => s.push_str(&format!("@{} {}\n", if *visible { "show" } else { "hide" }, character)),
         }
     }
     s
@@ -594,6 +643,21 @@ reimu: よろしくね
         // wait creates a pause before the second scene
         let s2 = p.chapters()[1].0;
         assert!(s2 > p.lines()[1].end() + 0.5);
+    }
+
+    #[test]
+    fn hide_show_and_video() {
+        let src = "@character id=a name=\"A\"\n@character id=b name=\"B\"\na: one\n@hide b\na: two\n@show b\n@video \"clip.mp4\" duration=3 trim=1.5 speed=2\na: three";
+        let p = parse(src).unwrap();
+        let l = p.lines();
+        assert!(p.character_visible("b", l[0].start));
+        assert!(!p.character_visible("b", l[1].start + 0.01));
+        assert!(p.character_visible("b", l[2].start + 0.01));
+        let v = p.items.iter().find(|i| matches!(i.kind, ItemKind::Video { .. })).unwrap();
+        assert!((v.duration - 3.0).abs() < 1e-9);
+        let again = parse(&to_script(&p)).unwrap();
+        assert_eq!(again.items.iter().filter(|i| matches!(i.kind, ItemKind::Visibility { .. })).count(), 2);
+        assert!(again.items.iter().any(|i| matches!(&i.kind, ItemKind::Video { trim, speed, .. } if (*trim - 1.5).abs() < 1e-6 && (*speed - 2.0).abs() < 1e-6)));
     }
 
     #[test]

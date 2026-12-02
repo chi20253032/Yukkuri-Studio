@@ -330,6 +330,12 @@ pub fn mix_project(project: &Project, voices: &HashMap<String, Clip>, external: 
                     }
                 }
             }
+            ItemKind::Video { volume, .. } => {
+                // keyed by item id (decoded, trimmed and time-stretched in video::clip_audio)
+                if let Some(c) = external.get(&it.id) {
+                    place(&mut l, &mut r, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, None);
+                }
+            }
             ItemKind::Se { path, volume } => {
                 if let Some(c) = external.get(path) {
                     place(&mut l, &mut r, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, None);

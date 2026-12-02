@@ -46,7 +46,7 @@ impl Default for AppConfig {
             recent: vec![],
             theme: "system".into(),
             autosave_seconds: 60,
-            default_encoder: "libx264".into(),
+            default_encoder: "auto".into(),
         }
     }
 }
@@ -270,10 +270,14 @@ impl Engine {
     }
 
     pub fn save(&mut self, path: &str) -> Result<(), String> {
-        let json = serde_json::to_vec_pretty(&self.project).map_err(|e| e.to_string())?;
-        let tmp = format!("{path}.tmp");
-        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        let p = std::path::Path::new(path);
+        let mut out = self.project.clone();
+        if let Some(base) = p.parent() {
+            crate::files::to_relative(&mut out, base);
+        }
+        let json = serde_json::to_vec_pretty(&out).map_err(|e| e.to_string())?;
+        let backups = self.data_dir.join("backups").join(&self.project.id);
+        crate::files::atomic_write(p, &json, Some(&backups), 10)?;
         self.path = Some(path.into());
         self.dirty = false;
         self.add_recent(path);
@@ -281,14 +285,20 @@ impl Engine {
     }
 
     pub fn open(&mut self, path: &str) -> Result<(), String> {
-        let s = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        let p: Project = if path.ends_with(".ykscript") || path.ends_with(".yks") {
+        let fp = std::path::Path::new(path);
+        let bytes = std::fs::read(fp).map_err(|e| crate::files::friendly(fp, &e))?;
+        let s = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(&bytes)).to_string();
+        let lower = path.to_lowercase();
+        let mut p: Project = if lower.ends_with(".ykscript") || lower.ends_with(".yks") {
             script::parse(&s).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?
         } else {
-            serde_json::from_str(&s).map_err(|e| format!("プロジェクトファイルを読めません: {e}"))?
+            serde_json::from_str(&s).map_err(|e| format!("プロジェクトファイルを読めません（壊れている可能性があります。設定のバックアップから復元できます）: {e}"))?
         };
+        if let Some(base) = fp.parent() {
+            crate::files::to_absolute(&mut p, base);
+        }
         self.project = p;
-        self.path = if path.ends_with(".ykproj") { Some(path.into()) } else { None };
+        self.path = if lower.ends_with(".ykproj") { Some(path.into()) } else { None };
         self.undo.clear();
         self.redo.clear();
         self.voices.clear();
@@ -323,7 +333,7 @@ impl Engine {
         let c = cmd["cmd"].as_str().ok_or("cmd がありません")?;
         let s = |k: &str| cmd[k].as_str().map(String::from);
         match c {
-            "version" => Ok(json!({"version": env!("CARGO_PKG_VERSION"), "dictionary": kana::has_dictionary(), "font": self.renderer.fonts.main.is_some(), "ffmpeg": export::find_ffmpeg().map(|p| p.to_string_lossy().to_string()), "playback": self.player.available()})),
+            "version" => Ok(json!({"gpu": crate::gpu::info(), "version": env!("CARGO_PKG_VERSION"), "dictionary": kana::has_dictionary(), "font": self.renderer.fonts.main.is_some(), "ffmpeg": export::find_ffmpeg().map(|p| p.to_string_lossy().to_string()), "playback": self.player.available()})),
             "get_config" => Ok(serde_json::to_value(&self.config).unwrap()),
             "set_config" => {
                 let mut cfg: AppConfig = serde_json::from_value(cmd["config"].clone()).map_err(|e| e.to_string())?;
@@ -605,7 +615,16 @@ impl Engine {
                 Ok(json!({}))
             }
             "playback" => Ok(json!({"playing": self.player.playing(), "t": self.player.position()})),
-            "encoders" => Ok(json!({"encoders": export::available_encoders(), "ffmpeg": export::find_ffmpeg().is_some()})),
+            "encoders" => {
+                let mut list = vec!["auto".to_string()];
+                list.extend(export::available_encoders());
+                Ok(json!({"encoders": list, "ffmpeg": export::find_ffmpeg().is_some(), "auto": export::resolve_encoder("auto"), "gpu": crate::gpu::info()}))
+            }
+            "gpu_info" => Ok(serde_json::to_value(crate::gpu::info()).unwrap()),
+            "set_gpu" => {
+                crate::gpu::set_enabled(cmd["enabled"].as_bool().unwrap_or(true));
+                Ok(serde_json::to_value(crate::gpu::info()).unwrap())
+            }
             "export_start" => {
                 let opt: ExportOptions = serde_json::from_value(cmd["options"].clone()).map_err(|e| e.to_string())?;
                 if self.export.lock().unwrap().running {
@@ -692,6 +711,45 @@ impl Engine {
                 self.config.engines.bouyomi_dir = dir.clone();
                 self.save_config();
                 Ok(r)
+            }
+            "missing_files" => Ok(json!({"missing": crate::files::missing(&self.project)})),
+            "relink" => {
+                let from = s("from").ok_or("from が必要です")?;
+                let to = s("to").ok_or("to が必要です")?;
+                self.checkpoint();
+                let n = crate::files::relink(&mut self.project, &from, &to);
+                self.renderer.clear_cache();
+                let mut st = self.state();
+                st["relinked"] = json!(n);
+                Ok(st)
+            }
+            "auto_relink" => {
+                let mut dirs = vec![];
+                if let Some(p) = &self.path {
+                    if let Some(d) = std::path::Path::new(p).parent() {
+                        dirs.push(d.to_path_buf());
+                        if let Some(dd) = d.parent() {
+                            dirs.push(dd.to_path_buf());
+                        }
+                    }
+                }
+                if let Some(extra) = s("dir") {
+                    dirs.insert(0, extra.into());
+                }
+                self.checkpoint();
+                let fixes = crate::files::auto_relink(&mut self.project, &dirs);
+                self.renderer.clear_cache();
+                let mut st = self.state();
+                st["fixed"] = json!(fixes.len());
+                st["missing"] = json!(crate::files::missing(&self.project));
+                Ok(st)
+            }
+            "backups" => {
+                let dir = self.data_dir.join("backups").join(&self.project.id);
+                let mut v: Vec<String> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).collect()).unwrap_or_default();
+                v.sort();
+                v.reverse();
+                Ok(json!({"backups": v}))
             }
             "bouyomi_autostart" => {
                 let e = &self.config.engines;

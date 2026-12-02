@@ -74,6 +74,7 @@ pub enum Background {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SubtitleStyle {
     /// Font size relative to video height.
     pub size: f32,
@@ -83,11 +84,54 @@ pub struct SubtitleStyle {
     pub max_chars: usize,
     /// Karaoke style progressive reveal.
     pub karaoke: bool,
+    /// "rounded" | "band" | "none"
+    pub box_style: String,
+    /// Second (outer) outline; width 0 = off. Relative to video height.
+    pub outline2_color: Rgba,
+    pub outline2_width: f32,
+    /// Drop shadow offset relative to video height (0 = off).
+    pub shadow: f32,
+    /// Line height multiplier.
+    pub line_spacing: f32,
+    /// Show `{漢字|よみ}` readings as ruby above the text.
+    pub ruby: bool,
+    /// Distance of the subtitle from the bottom edge (relative to height).
+    pub bottom: f32,
+    /// Optional font file (TTF/OTF/TTC) for subtitles.
+    pub font: Option<String>,
 }
 
 impl Default for SubtitleStyle {
     fn default() -> Self {
-        SubtitleStyle { size: 0.055, box_color: Rgba(0, 0, 0, 150), outline_width: 0.006, max_chars: 26, karaoke: false }
+        SubtitleStyle {
+            size: 0.055,
+            box_color: Rgba(0, 0, 0, 150),
+            outline_width: 0.006,
+            max_chars: 26,
+            karaoke: false,
+            box_style: "rounded".into(),
+            outline2_color: Rgba(255, 255, 255, 255),
+            outline2_width: 0.0,
+            shadow: 0.0,
+            line_spacing: 1.25,
+            ruby: false,
+            bottom: 0.03,
+            font: None,
+        }
+    }
+}
+
+impl SubtitleStyle {
+    /// Named presets shown in the UI.
+    pub fn preset(name: &str) -> SubtitleStyle {
+        let d = SubtitleStyle::default();
+        match name {
+            "yukkuri" => SubtitleStyle { box_style: "none".into(), outline_width: 0.007, outline2_width: 0.004, outline2_color: Rgba::WHITE, shadow: 0.004, ..d },
+            "band" => SubtitleStyle { box_style: "band".into(), box_color: Rgba(10, 10, 20, 190), ..d },
+            "news" => SubtitleStyle { box_style: "band".into(), box_color: Rgba(20, 40, 120, 220), outline_width: 0.004, size: 0.05, ..d },
+            "minimal" => SubtitleStyle { box_style: "none".into(), outline_width: 0.005, shadow: 0.003, ..d },
+            _ => d,
+        }
     }
 }
 
@@ -304,6 +348,10 @@ pub enum ItemKind {
     Se { path: String, volume: f32 },
     /// Scene marker: title shown as chapter, triggers a transition.
     Scene { title: String, transition: Anim },
+    /// Video clip (decoded with FFmpeg). `trim` = start offset inside the source (s).
+    Video { path: String, x: f32, y: f32, scale: f32, trim: f64, speed: f32, volume: f32 },
+    /// Show / hide a character's portrait from this point on (voice and subtitles keep working).
+    Visibility { character: String, visible: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -346,6 +394,7 @@ pub mod layers {
     pub const SCENE: u32 = 4;
     pub const BGM: u32 = 5;
     pub const SE: u32 = 6;
+    pub const VIDEO: u32 = 7;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +405,15 @@ pub struct Project {
     pub settings: VideoSettings,
     pub characters: Vec<Character>,
     pub items: Vec<Item>,
+    /// AI co-creation conversation (kept with the project).
+    #[serde(default)]
+    pub ai_history: Vec<AiTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiTurn {
+    pub role: String,
+    pub content: String,
 }
 
 impl Default for Project {
@@ -373,7 +431,24 @@ impl Project {
             settings: VideoSettings::default(),
             characters: vec![Character::preset_a(), Character::preset_b()],
             items: vec![],
+            ai_history: vec![],
         }
+    }
+
+    /// Is the character's portrait visible at time t (Side::Hidden or a Visibility item)?
+    pub fn character_visible(&self, id: &str, t: f64) -> bool {
+        let Some(c) = self.character(id) else { return false };
+        let mut visible = c.side != Side::Hidden;
+        let mut best = f64::NEG_INFINITY;
+        for it in &self.items {
+            if let ItemKind::Visibility { character, visible: v } = &it.kind {
+                if character == id && it.start <= t && it.start >= best {
+                    best = it.start;
+                    visible = *v;
+                }
+            }
+        }
+        visible
     }
 
     pub fn character(&self, id: &str) -> Option<&Character> {
@@ -391,7 +466,7 @@ impl Project {
     pub fn duration(&self) -> f64 {
         self.items
             .iter()
-            .filter(|i| !matches!(i.kind, ItemKind::Bgm { .. } | ItemKind::Background { .. }))
+            .filter(|i| !matches!(i.kind, ItemKind::Bgm { .. } | ItemKind::Background { .. } | ItemKind::Visibility { .. }))
             .map(|i| i.end())
             .fold(0.0, f64::max)
     }
