@@ -143,9 +143,17 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                                     c = c.copy(engines = c.engines.copy(bouyomiDir = dir))
                                     val removed = r["removed"]?.jsonArray?.size ?: 0
                                     val pending = r["pending_delete"]?.jsonArray?.size ?: 0
-                                    test = "プラグイン v" + r["version"]?.jsonPrimitive?.content + " を導入しました" +
-                                        (if (removed + pending > 0) "（旧バージョン ${removed + pending} 件を削除）" else "") +
-                                        "。棒読みちゃんを再起動し、プラグインタブで有効にしてください。"
+                                    val active = r["plugin_active"]?.jsonPrimitive?.booleanOrNull == true
+                                    val compileErr = r["compile_error"]?.jsonPrimitive?.let { if (it.isString) it.content else null }
+                                    test = buildString {
+                                        append("プラグイン v" + r["version"]?.jsonPrimitive?.content + " を導入しました")
+                                        if (removed + pending > 0) append("（旧バージョン ${removed + pending} 件を削除）")
+                                        append("。棒読みちゃんを起動しました。")
+                                        if (active) append("接続OK：ゆっくりボイスが使えます。")
+                                        else append("棒読みちゃんの「プラグイン」タブで「Yukkuri Studio 連携」にチェックを入れてください。")
+                                        if (compileErr != null) append("\n※ この PC でのビルドに失敗したため同梱版を使用しました:\n" + compileErr.take(600))
+                                    }
+                                    state.checkBouyomi()
                                 }
                             }) { Text("棒読みちゃんにプラグインを導入・更新") }
                             OutlinedTextField(c.engines.bouyomiAddr, { c = c.copy(engines = c.engines.copy(bouyomiAddr = it)) }, label = { Text("プラグインのアドレス") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -163,6 +171,11 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                             }
                             Section("VOICEVOX")
                             OutlinedTextField(c.engines.voicevoxUrl, { c = c.copy(engines = c.engines.copy(voicevoxUrl = it)) }, label = { Text("VOICEVOX エンジン URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(c.engines.bouyomiAutostart, { c = c.copy(engines = c.engines.copy(bouyomiAutostart = it)) })
+                                Spacer(Modifier.width(8.dp))
+                                Text("棒読みちゃんを自動で起動する（アプリ起動時・音声合成時）")
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Switch(c.engines.fallbackBuiltin, { c = c.copy(engines = c.engines.copy(fallbackBuiltin = it)) })
                                 Spacer(Modifier.width(8.dp))

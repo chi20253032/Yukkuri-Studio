@@ -244,6 +244,7 @@ data class EngineConfig(
     @SerialName("bouyomi_addr") val bouyomiAddr: String = "127.0.0.1:50801",
     @SerialName("voicevox_url") val voicevoxUrl: String = "http://127.0.0.1:50021",
     @SerialName("fallback_builtin") val fallbackBuiltin: Boolean = true,
+    @SerialName("bouyomi_autostart") val bouyomiAutostart: Boolean = true,
 )
 
 @Serializable

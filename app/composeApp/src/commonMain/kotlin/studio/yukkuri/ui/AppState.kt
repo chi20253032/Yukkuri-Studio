@@ -62,6 +62,9 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         scope.launch {
             runCatching { info = core.call("version") }
             loadConfig()
+            if (platform.isDesktop && config.engines.bouyomiAutostart && config.engines.bouyomiDir.isNotBlank()) {
+                runCatching { core.call("bouyomi_autostart") }
+            }
             checkBouyomi()
         }
         scope.launch {

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "1.0.1"
+  APP_VERSION: "1.0.2"
 
 jobs:
   rust-tests:
@@ -96,6 +96,8 @@ jobs:
           New-Item -ItemType Directory -Force "$res/windows/bouyomi", "$res/common/fonts" | Out-Null
           Copy-Item core/target/release/yukkuri_core.dll "$res/windows/"
           Copy-Item plugins/bouyomi/out/* "$res/windows/bouyomi/"
+          New-Item -ItemType Directory -Force "$res/windows/bouyomi/src" | Out-Null
+          Copy-Item plugins/bouyomi/Plugin_YukkuriStudio.cs, plugins/bouyomi/BridgeCore.cs "$res/windows/bouyomi/src/"
           Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile ff.zip
           Expand-Archive ff.zip -DestinationPath ff -Force
           $ff = Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1

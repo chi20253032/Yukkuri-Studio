@@ -1,6 +1,7 @@
 //! Voice synthesis: engine abstraction, phoneme timing and lip-sync data.
 
 pub mod bouyomi;
+pub mod bouyomi_setup;
 pub mod builtin;
 pub mod voicevox;
 
@@ -20,11 +21,13 @@ pub struct EngineConfig {
     pub voicevox_url: String,
     /// Fall back to the built-in voice when the selected engine is unreachable.
     pub fallback_builtin: bool,
+    /// Start BouyomiChan automatically when its voice is needed (and when the app starts).
+    pub bouyomi_autostart: bool,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        EngineConfig { bouyomi_dir: String::new(), bouyomi_addr: "127.0.0.1:50801".into(), voicevox_url: "http://127.0.0.1:50021".into(), fallback_builtin: true }
+        EngineConfig { bouyomi_dir: String::new(), bouyomi_addr: "127.0.0.1:50801".into(), voicevox_url: "http://127.0.0.1:50021".into(), fallback_builtin: true, bouyomi_autostart: true }
     }
 }
 
@@ -121,6 +124,9 @@ pub fn synth_line(cfg: &EngineConfig, ch: &Character, line: &Line) -> Result<Voi
     };
     let primary: Result<Clip, String> = match ch.voice.engine {
         VoiceEngineKind::Bouyomi => {
+            if cfg.bouyomi_autostart {
+                bouyomi_setup::ensure_started(&cfg.bouyomi_dir, &cfg.bouyomi_addr);
+            }
             bouyomi::ensure_bridge(cfg);
             bouyomi::Bouyomi::new(&cfg.bouyomi_addr).synth(&req)
         }

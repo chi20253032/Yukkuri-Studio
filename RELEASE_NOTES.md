@@ -1,4 +1,9 @@
-## Yukkuri Studio 1.0.1
+## Yukkuri Studio 1.0.2
+
+### 1.0.2 の変更
+- 棒読みちゃんプラグインの「型を読み込めません」エラーを修正（お使いの BouyomiChan.exe に合わせて PC 上でプラグインをビルド）
+- プラグイン導入時に棒読みちゃんを自動で終了→更新→再起動し、接続を確認
+- アプリ起動時・音声合成時に棒読みちゃんを自動起動（設定でオフ可）
 
 ### 1.0.1 の変更
 - 棒読みちゃんプラグインが読み込めない問題を修正（.NET Framework 3.5 / CLR 2.0 向けにビルド）
@@ -10,9 +15,9 @@
 
 | ファイル | 対象 |
 |---|---|
-| `YukkuriStudio-Setup-1.0.1.exe` | Windows インストーラー（推奨） |
-| `YukkuriStudio-1.0.1.msi` | Windows MSI |
-| `YukkuriStudio-1.0.1.apk` | Android 8.0 以上 |
+| `YukkuriStudio-Setup-1.0.2.exe` | Windows インストーラー（推奨） |
+| `YukkuriStudio-1.0.2.msi` | Windows MSI |
+| `YukkuriStudio-1.0.2.apk` | Android 8.0 以上 |
 
 - 棒読みちゃん連携による本物のゆっくりボイス（設定 → 音声 →「棒読みちゃんにプラグインを導入」）
 - YMM4 と同じ下部入力欄、音素口パク、禁則処理付き字幕、ラウドネス自動調整、BGM 自動ダッキング

@@ -687,10 +687,16 @@ impl Engine {
             "voicevox_speakers" => voice::voicevox::Voicevox::new(&self.config.engines.voicevox_url).speakers().map(|v| json!({"speakers": v})),
             "install_bouyomi_plugin" => {
                 let dir = s("dir").ok_or("dir が必要です")?;
-                let r = install_bouyomi_plugin(std::path::Path::new(&dir))?;
+                let addr = self.config.engines.bouyomi_addr.clone();
+                let r = install_bouyomi_plugin(std::path::Path::new(&dir), &addr, &self.data_dir)?;
                 self.config.engines.bouyomi_dir = dir.clone();
                 self.save_config();
                 Ok(r)
+            }
+            "bouyomi_autostart" => {
+                let e = &self.config.engines;
+                let ok = if e.bouyomi_autostart { crate::voice::bouyomi_setup::ensure_started(&e.bouyomi_dir, &e.bouyomi_addr) } else { false };
+                Ok(json!({"connected": ok}))
             }
             "bouyomi_voices" => Ok(json!({"voices": voice::bouyomi::VOICES.iter().map(|(id, n)| json!({"id": id, "name": n})).collect::<Vec<_>>()})),
             _ => Err(format!("unknown command: {c}")),
@@ -699,21 +705,48 @@ impl Engine {
 }
 
 /// Bundled plugin version (must match `BridgeServer.Version` in plugins/bouyomi/BridgeCore.cs).
-pub const BOUYOMI_PLUGIN_VERSION: &str = "1.0.1";
+pub const BOUYOMI_PLUGIN_VERSION: &str = "1.0.2";
 
 /// Install the BouyomiChan plugin into `dir`, removing every older copy first.
 /// Old copies that BouyomiChan currently has loaded (locked) are renamed to `*.old` and deleted on
 /// the next install; Windows lets a loaded DLL be renamed but not deleted.
-pub fn install_bouyomi_plugin(dir: &std::path::Path) -> Result<Value, String> {
+pub fn install_bouyomi_plugin(dir: &std::path::Path, addr: &str, data_dir: &std::path::Path) -> Result<Value, String> {
+    use crate::voice::bouyomi_setup as setup;
     if !dir.is_dir() {
         return Err(format!("フォルダが見つかりません: {}", dir.display()));
     }
-    let src = crate::resource_dirs()
-        .into_iter()
-        .map(|d| d.join("bouyomi").join("Plugin_YukkuriStudio.dll"))
-        .find(|p| p.exists())
-        .ok_or("プラグイン DLL が同梱されていません")?;
-    install_plugin_from(&src, dir)
+    if setup::find_exe(dir).is_none() {
+        return Err(format!("このフォルダに BouyomiChan.exe がありません: {}", dir.display()));
+    }
+    // 1) build against the user's own Bouyomichan.exe (exact interface match); fall back to the bundled DLL
+    let res = crate::resource_dirs();
+    let src_dir = res.iter().map(|d| d.join("bouyomi").join("src")).find(|p| p.join("BridgeCore.cs").exists());
+    let bundled = res.iter().map(|d| d.join("bouyomi").join("Plugin_YukkuriStudio.dll")).find(|p| p.exists());
+    let mut compile_error = None;
+    let built = match &src_dir {
+        Some(sd) => match setup::compile_plugin(dir, sd, &data_dir.join("plugin-build")) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                compile_error = Some(e);
+                None
+            }
+        },
+        None => None,
+    };
+    let src = built.clone().or(bundled).ok_or_else(|| compile_error.clone().unwrap_or("プラグインが同梱されていません".into()))?;
+    // 2) BouyomiChan locks loaded plugins: close it while replacing
+    let was_running = setup::stop();
+    // 3) remove old versions and copy the new one
+    let mut r = install_plugin_from(&src, dir)?;
+    // 4) start BouyomiChan and wait for the plugin to answer
+    setup::start(dir)?;
+    let active = setup::wait_for_plugin(addr, std::time::Duration::from_secs(25));
+    r["compiled_locally"] = json!(built.is_some());
+    r["compile_error"] = json!(compile_error);
+    r["was_running"] = json!(was_running);
+    r["started"] = json!(true);
+    r["plugin_active"] = json!(active);
+    Ok(r)
 }
 
 fn install_plugin_from(src: &std::path::Path, dir: &std::path::Path) -> Result<Value, String> {
@@ -755,7 +788,7 @@ fn install_plugin_from(src: &std::path::Path, dir: &std::path::Path) -> Result<V
         "version": BOUYOMI_PLUGIN_VERSION,
         "removed": removed,
         "pending_delete": renamed,
-        "restart_required": true,
+        "restart_required": false,
     }))
 }
 

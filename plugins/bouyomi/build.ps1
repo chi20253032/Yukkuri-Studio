@@ -22,3 +22,12 @@ $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path "$Out/Plugin_YukkuriStudio
 $text = [System.Text.Encoding]::ASCII.GetString($bytes)
 if ($text -notmatch "v2\.0\.50727") { throw "plugin is not built for CLR 2.0" }
 Write-Host "OK: $($asm.FullName) targets CLR v2.0.50727"
+
+# Compile the sources the same way the app does on the user's PC (csc v3.5 = C# 3), if available here.
+$csc35 = "$env:WINDIR\Microsoft.NET\Framework\v3.5\csc.exe"
+if (Test-Path $csc35) {
+  & $csc35 /nologo /target:library /platform:x86 /optimize+ "/r:$ref" "/out:$Out\check35.dll" Plugin_YukkuriStudio.cs BridgeCore.cs
+  if ($LASTEXITCODE -ne 0) { throw "sources do not compile with csc v3.5 (C# 3)" }
+  Remove-Item "$Out\check35.dll"
+  Write-Host "OK: sources compile with csc v3.5"
+} else { Write-Host "csc v3.5 not present on this machine; skipped C# 3 check" }
