@@ -22,6 +22,6 @@ jobs:
             case "$tag" in build-*|android-build-*|ci-logs-*) echo "delete release $tag"; gh api -X DELETE "repos/$REPO/releases/$id" || true ;; esac
           done
           gh api "repos/$REPO/git/matching-refs/tags/" --jq '.[].ref' | while read -r ref; do
-            case "$ref" in refs/tags/build-*|refs/tags/android-build-*|refs/tags/ci-logs-*) echo "delete $ref"; gh api -X DELETE "repos/$REPO/git/${ref#refs/}" || true ;; esac
+            case "$ref" in refs/tags/build-*|refs/tags/android-build-*|refs/tags/ci-logs-*) echo "delete $ref"; gh api -X DELETE "repos/$REPO/git/$ref" || true ;; esac
           done
           gh api "repos/$REPO/releases" --jq '.[].tag_name'
