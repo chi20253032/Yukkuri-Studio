@@ -13,7 +13,7 @@ YKScript は Yukkuri Studio の動画を記述する行指向の言語です。A
 
 | コマンド | 説明 | パラメータ |
 |---|---|---|
-| `@project` | 動画全体の設定 | `title="…"` `width=1920` `height=1080` `fps=60` `gap=0.25`(行間秒) `lufs=-14` `ducking=0.6` `karaoke=true` |
+| `@project` | 動画全体の設定 | `title="…"` `width=1920` `height=1080` `fps=60` `gap=0.25`(行間秒) `lufs=-14` `ducking=0.6` `karaoke=false`(true で読み上げに合わせて文字を表示) |
 | `@character` | キャラクター定義（最初の定義で既定キャラは消えます） | `id=reimu`(英数字) `name="霊夢"` `engine=bouyomi\|voicevox\|builtin` `voice=f1`(棒読みちゃん: f1 f2 m1 m2 r1 imd1 dvd jgr / VOICEVOX: 話者ID) `speed=100`(50-300) `pitch=100`(50-200) `volume=100` `side=left\|right\|center\|hidden` `color=#ffffff`(字幕色) `outline=#c81428`(字幕縁色) `hair=#…` `accent=#…` `skin=#…` `images="フォルダ"` `scale=0.42` |
 | `@bg` | 背景 | `color=#102030` / `gradient=#上,#下` / `image="path"` |
 | `@bgm "path"` | BGM（次の @bgm まで、ループ、会話中は自動で音量を下げます） | `volume=0.3` |
@@ -44,7 +44,7 @@ YKScript は Yukkuri Studio の動画を記述する行指向の言語です。A
 ```ykscript
 @project title="量子コンピュータを3分で解説" fps=60
 @character id=reimu name="霊夢" voice=f1 side=right outline=#c81428
-@character id=marisa name="魔理沙" voice=f1 pitch=90 speed=105 side=left outline=#3c3ca0 hair=#fad75a accent=#1e1e28
+@character id=marisa name="魔理沙" voice=f1 pitch=90 speed=105 side=left color=#ffdc32 outline=#3c2800 hair=#fad75a accent=#1e1e28
 @bg gradient=#283c78,#0c1028
 @scene "導入" transition=fade
 @telop "量子コンピュータとは？" duration=3

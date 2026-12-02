@@ -56,7 +56,7 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
         icon = { Icon(Icons.Filled.Movie, null) },
         title = { Text("動画を書き出す") },
         text = {
-            Column(Modifier.width(520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!ffmpeg) Text("⚠ ffmpeg が見つかりません（インストーラー版には同梱されています）", color = MaterialTheme.colorScheme.error)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(path, { path = it }, label = { Text("保存先") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -119,7 +119,7 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
         icon = { Icon(Icons.Filled.Settings, null) },
         title = { Text("設定") },
         text = {
-            Column(Modifier.width(560.dp).heightIn(max = 560.dp)) {
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 560.dp)) {
                 PrimaryTabRow(selectedTabIndex = tab) {
                     listOf("音声", "AI", "辞書", "一般").forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) }) }
                 }
@@ -224,7 +224,7 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
         icon = { Icon(Icons.Filled.Face, null) },
         title = { Text(if (isNew) "キャラクターを追加" else "キャラクター: ${initial.name}") },
         text = {
-            Column(Modifier.width(520.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (isNew) OutlinedTextField(c.id, { c = c.copy(id = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' }) }, label = { Text("ID（英数字）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(c.name, { c = c.copy(name = it) }, label = { Text("表示名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Section("声")
@@ -289,7 +289,7 @@ fun ScriptDialog(state: AppState, onClose: () -> Unit) {
         icon = { Icon(Icons.Filled.Code, null) },
         title = { Text("YKScript エディタ") },
         text = {
-            Column(Modifier.width(760.dp).height(560.dp)) {
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().heightIn(max = 560.dp)) {
                 OutlinedTextField(text, { text = it }, textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth().weight(1f))
                 if (errors.isEmpty()) Text("✓ 構文 OK", color = MaterialTheme.colorScheme.primary)
                 else errors.take(5).forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -310,7 +310,7 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
         icon = { Icon(Icons.Filled.Tune, null) },
         title = { Text("動画設定") },
         text = {
-            Column(Modifier.width(520.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("プロジェクト名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 EnumDropdown(
                     "解像度", "${s.width}x${s.height}", listOf("1920x1080", "2560x1440", "3840x2160", "1280x720", "1080x1920", "1080x1080"), { it },

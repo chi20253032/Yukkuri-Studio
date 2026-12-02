@@ -87,7 +87,7 @@ pub struct SubtitleStyle {
 
 impl Default for SubtitleStyle {
     fn default() -> Self {
-        SubtitleStyle { size: 0.055, box_color: Rgba(0, 0, 0, 150), outline_width: 0.006, max_chars: 26, karaoke: true }
+        SubtitleStyle { size: 0.055, box_color: Rgba(0, 0, 0, 150), outline_width: 0.006, max_chars: 26, karaoke: false }
     }
 }
 
@@ -176,8 +176,8 @@ impl Character {
             voice: VoiceSpec { voice: "f1".into(), pitch: 90, speed: 105, ..Default::default() },
             appearance: Appearance::Builtin { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255) },
             side: Side::Left,
-            color: Rgba(255, 255, 255, 255),
-            outline: Rgba(60, 60, 160, 255),
+            color: Rgba(255, 220, 50, 255),
+            outline: Rgba(60, 40, 0, 255),
             scale: 0.42,
         }
     }

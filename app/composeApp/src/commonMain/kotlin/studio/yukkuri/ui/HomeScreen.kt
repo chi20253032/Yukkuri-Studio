@@ -56,7 +56,7 @@ fun HomeScreen(state: AppState, onSettings: () -> Unit) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(260.dp),
             modifier = Modifier.fillMaxSize().padding(pad),
-            contentPadding = PaddingValues(24.dp),
+            contentPadding = PaddingValues(if (isCompact()) 12.dp else 24.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -93,7 +93,7 @@ fun HomeScreen(state: AppState, onSettings: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Hero(state: AppState) {
     val cs = MaterialTheme.colorScheme
@@ -106,9 +106,9 @@ private fun Hero(state: AppState) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(Modifier.background(Brush.linearGradient(listOf(cs.primaryContainer, cs.tertiaryContainer)))) {
-            Row(Modifier.padding(36.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(if (isCompact()) 20.dp else 36.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("ゆっくりしていってね！", style = MaterialTheme.typography.displayMediumEmphasized, color = cs.onPrimaryContainer, fontWeight = FontWeight.Black)
+                    Text("ゆっくりしていってね！", style = if (isCompact()) MaterialTheme.typography.headlineMediumEmphasized else MaterialTheme.typography.displayMediumEmphasized, color = cs.onPrimaryContainer, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "本物のゆっくりボイス・音素口パク・GPU級の高品質レンダリング。AI と一緒に台本から動画まで。",
@@ -116,7 +116,7 @@ private fun Hero(state: AppState) {
                         color = cs.onPrimaryContainer,
                     )
                     Spacer(Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = { state.newProject("explainer") },
                             contentPadding = PaddingValues(horizontal = 28.dp, vertical = 18.dp),
@@ -140,7 +140,7 @@ private fun Hero(state: AppState) {
                         }
                     }
                 }
-                Box(
+                if (!isCompact()) Box(
                     Modifier.size(150.dp).rotate(angle).clip(MaterialShapes.Cookie9Sided.toShape()).background(cs.primary),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -218,6 +218,12 @@ private fun RecentCard(state: AppState, r: RecentEntry) {
 @Composable
 fun StatusChips(state: AppState) {
     val voiceOk = state.bouyomiConnected == true
+    if (isCompact()) {
+        IconButton(onClick = { state.launch { state.checkBouyomi() } }) {
+            Icon(if (voiceOk) Icons.Filled.RecordVoiceOver else Icons.Filled.VoiceOverOff, if (voiceOk) "ゆっくりボイス: 接続中" else "ゆっくりボイス: 未接続")
+        }
+        return
+    }
     AssistChip(
         onClick = { state.launch { state.checkBouyomi() } },
         label = { Text(if (voiceOk) "ゆっくりボイス: 接続中" else "ゆっくりボイス: 未接続") },

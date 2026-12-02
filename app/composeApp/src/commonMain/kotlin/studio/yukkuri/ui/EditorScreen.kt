@@ -6,6 +6,8 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -68,21 +70,44 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                         LoadingIndicator(Modifier.size(32.dp))
                         Text(it, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 8.dp))
                     }
+                    val compact = isCompact()
                     IconButton(onClick = { state.undo() }, enabled = state.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
-                    IconButton(onClick = { state.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直す") }
-                    IconButton(onClick = { showReplace = true }) { Icon(Icons.Filled.FindReplace, "置換") }
-                    IconButton(onClick = { showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
-                    IconButton(onClick = { showProject = true }) { Icon(Icons.Filled.Tune, "動画設定") }
-                    IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
-                    IconButton(onClick = { state.save() }) { Icon(Icons.Filled.Save, "保存") }
+                    if (!compact) {
+                        IconButton(onClick = { state.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直す") }
+                        IconButton(onClick = { showReplace = true }) { Icon(Icons.Filled.FindReplace, "置換") }
+                        IconButton(onClick = { showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
+                        IconButton(onClick = { showProject = true }) { Icon(Icons.Filled.Tune, "動画設定") }
+                        IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
+                        IconButton(onClick = { state.save() }) { Icon(Icons.Filled.Save, "保存") }
+                    }
                     FilledTonalIconToggleButton(checked = state.aiOpen, onCheckedChange = { state.aiOpen = it }) {
                         Icon(Icons.Filled.AutoAwesome, "AIと作る")
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = { showExport = true }, shapes = ButtonDefaults.shapes()) {
-                        Icon(Icons.Filled.Movie, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("書き出し")
+                    if (compact) {
+                        FilledIconButton(onClick = { showExport = true }) { Icon(Icons.Filled.Movie, "書き出し") }
+                        var more by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "その他") }
+                            DropdownMenu(more, onDismissRequest = { more = false }) {
+                                listOf<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>(
+                                    Triple("やり直す", Icons.AutoMirrored.Filled.Redo) { state.redo() },
+                                    Triple("保存", Icons.Filled.Save) { state.save() },
+                                    Triple("一括置換", Icons.Filled.FindReplace) { showReplace = true },
+                                    Triple("YKScript", Icons.Filled.Code) { showScript = true },
+                                    Triple("動画設定", Icons.Filled.Tune) { showProject = true },
+                                    Triple("設定", Icons.Filled.Settings, onSettings),
+                                ).forEach { (label, icon, action) ->
+                                    DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, onClick = { more = false; action() })
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { showExport = true }, shapes = ButtonDefaults.shapes()) {
+                            Icon(Icons.Filled.Movie, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("書き出し")
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                 },
@@ -231,18 +256,20 @@ private fun AddButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
 }
 
 /** YMM4-style bottom input bar: pick speaker + expression, type, Enter to add. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun InputBar(state: AppState) {
     val p = state.project ?: return
     var text by remember { mutableStateOf("") }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+    val compact = isCompact()
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp, modifier = Modifier.imePadding()) {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = if (compact) 8.dp else 16.dp, vertical = if (compact) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                 p.characters.forEachIndexed { i, c ->
                     ToggleButton(
                         checked = state.inputCharacter == c.id,
@@ -275,10 +302,10 @@ fun InputBar(state: AppState) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("セリフを入力して Enter（{漢字|よみ} で読み指定、Tab で話者切替）") },
+                placeholder = { Text(if (compact) "セリフを入力" else "セリフを入力して Enter（{漢字|よみ} で読み指定、Tab で話者切替）", maxLines = 1) },
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.weight(1f).onPreviewKeyEvent { e ->
+                modifier = (if (compact) Modifier.fillMaxWidth(0.78f) else Modifier.weight(1f)).onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when {
                         e.key == Key.Enter || e.key == Key.NumPadEnter -> {

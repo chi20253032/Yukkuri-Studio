@@ -60,6 +60,33 @@ jobs:
           grep -q "arm64-v8a/libyukkuri_core.so" apk-contents.txt
           grep -q "libjnidispatch.so" apk-contents.txt
 
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash .github/scripts/android-smoke.sh
+
+      - name: Upload emulator screenshots (draft)
+        if: always()
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-logs-android-screens-${{ github.run_number }}
+          name: Android emulator ${{ github.run_number }}
+          draft: true
+          target_commitish: ${{ github.sha }}
+          files: |
+            android-smoke/*.png
+            android-smoke/*.txt
+
       - uses: actions/upload-artifact@v4
         with: { name: YukkuriStudio-android, path: "YukkuriStudio-*.apk" }
 

@@ -647,7 +647,10 @@ impl Renderer {
         } else {
             None
         };
-        let fill = move |i: usize| if emph.get(i).copied().unwrap_or(false) { Rgba(255, 230, 60, 255) } else { fillc };
+        // emphasis colour must contrast with the speaker's own (e.g. yellow) text
+        let yellowish = fillc.0 > 200 && fillc.1 > 170 && fillc.2 < 140;
+        let emph_c = if yellowish { Rgba(255, 110, 90, 255) } else { Rgba(255, 230, 60, 255) };
+        let fill = move |i: usize| if emph.get(i).copied().unwrap_or(false) { emph_c } else { fillc };
         self.draw_text_block(pm, &lines, (w / 2.0, y0 + box_h / 2.0), size, &fill, outl, st.outline_width * h, a, reveal);
     }
 }

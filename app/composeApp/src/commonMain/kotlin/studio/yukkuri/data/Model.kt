@@ -67,7 +67,7 @@ data class SubtitleStyle(
     @SerialName("box_color") val boxColor: Rgba = Rgba(0, 0, 0, 150),
     @SerialName("outline_width") val outlineWidth: Float = 0.006f,
     @SerialName("max_chars") val maxChars: Int = 26,
-    val karaoke: Boolean = true,
+    val karaoke: Boolean = false,
 )
 
 @Serializable

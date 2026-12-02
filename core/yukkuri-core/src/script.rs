@@ -568,7 +568,7 @@ mod tests {
 # sample
 @project title="テスト" fps=30
 @character id=reimu name="霊夢" voice=f1 side=right
-@character id=marisa name="魔理沙" voice=f1 pitch=90 side=left outline=#3c3ca0
+@character id=marisa name="魔理沙" voice=f1 pitch=90 side=left color=#ffdc32 outline=#3c2800
 @bg gradient=#283c78,#0c1028
 @scene "導入" transition=fade
 @telop "量子コンピュータとは？" duration=3
