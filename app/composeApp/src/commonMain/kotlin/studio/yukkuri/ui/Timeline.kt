@@ -26,11 +26,14 @@ import androidx.compose.ui.unit.dp
 import studio.yukkuri.data.*
 import kotlin.math.roundToInt
 
-private val laneHeight = 26.dp
+private val laneHeight = 28.dp
+
+/** `{漢字|よみ}` → `漢字` (same as the subtitle shows). */
+fun displayText(s: String): String = Regex("""\{([^|{}]*)\|[^{}]*\}""").replace(s) { it.groupValues[1] }
 private val headerWidth = 72.dp
 
 private fun itemLabel(p: Project, it: Item): String = when (val k = it.kind) {
-    is ItemKind.Line -> (p.character(k.character)?.name ?: k.character) + ": " + k.text
+    is ItemKind.Line -> (p.character(k.character)?.name ?: k.character) + ": " + displayText(k.text)
     is ItemKind.Telop -> "T " + k.text
     is ItemKind.Image -> "🖼 " + k.path.substringAfterLast('/').substringAfterLast('\\')
     is ItemKind.Bg -> "背景"
@@ -70,7 +73,7 @@ fun Timeline(state: AppState, modifier: Modifier) {
 
     Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("タイムライン", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
                 IconButton(onClick = { pxPerSec = (pxPerSec / 1.4f).coerceAtLeast(8f) }) { Icon(Icons.Filled.ZoomOut, "縮小") }
                 IconButton(onClick = { pxPerSec = (pxPerSec * 1.4f).coerceAtMost(800f) }) { Icon(Icons.Filled.ZoomIn, "拡大") }
@@ -78,8 +81,8 @@ fun Timeline(state: AppState, modifier: Modifier) {
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.width(headerWidth).padding(top = 18.dp)) {
                     Layers.names.forEach { n ->
-                        Box(Modifier.height(laneHeight).fillMaxWidth().padding(start = 8.dp), contentAlignment = Alignment.CenterStart) {
-                            Text(n, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box(Modifier.height(laneHeight).fillMaxWidth().padding(start = 12.dp), contentAlignment = Alignment.CenterStart) {
+                            Text(n, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                     }
                 }

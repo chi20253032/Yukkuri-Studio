@@ -106,7 +106,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                     Inspector(state, Modifier.width(320.dp).fillMaxHeight())
                 }
             }
-            Timeline(state, Modifier.fillMaxWidth().height(230.dp))
+            Timeline(state, Modifier.fillMaxWidth().height(36.dp + 18.dp + 28.dp * 7 + 8.dp))
         }
         }
     }

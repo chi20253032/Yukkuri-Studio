@@ -56,12 +56,16 @@ class ScreenshotTest {
         waitUntil(timeoutMillis = 10_000) { s.preview != null }
         shot("2-editor")
 
-        s.selected = s.project!!.lines[0].id
-        s.seek(s.project!!.lines[0].start + 0.6)
+        runOnUiThread {
+            s.selected = s.project!!.lines[0].id
+            s.seek(s.project!!.lines[0].start + 0.6)
+        }
         shot("3-editor-inspector")
 
-        s.selected = null
-        s.aiOpen = true
+        runOnUiThread {
+            s.selected = null
+            s.aiOpen = true
+        }
         s.aiChat.add(studio.yukkuri.data.ChatMessage("user", "量子コンピュータを霊夢と魔理沙が3分で解説する動画を作って"))
         s.aiChat.add(
             studio.yukkuri.data.ChatMessage(
@@ -69,7 +73,7 @@ class ScreenshotTest {
                 "導入・量子ビット・まとめの3シーン構成にしました。\n```ykscript\n@scene \"導入\" transition=fade\n@telop \"量子コンピュータとは？\" duration=3\nmarisa(smug, emphasis=\"量子\"): 今日は{量子|りょうし}コンピュータを解説するぜ！\nreimu(surprised): なんだか難しそうね…\n```",
             ),
         )
-        s.aiPendingScript = "@scene \"導入\""
+        runOnUiThread { s.aiPendingScript = "@scene \"導入\"" }
         shot("4-ai-cocreate")
     }
 }

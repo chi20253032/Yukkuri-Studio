@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -199,7 +200,7 @@ fun ColorField(label: String, value: Rgba, onChange: (Rgba) -> Unit) {
 fun AiPanel(state: AppState, modifier: Modifier) {
     var input by remember { mutableStateOf("") }
     val list = rememberLazyListState()
-    LaunchedEffect(state.aiChat.size) { if (state.aiChat.isNotEmpty()) list.animateScrollToItem(state.aiChat.lastIndex) }
+    LaunchedEffect(state.aiChat.size, state.aiThinking) { if (state.aiChat.isNotEmpty()) list.animateScrollBy(100_000f) }
     Surface(modifier.padding(end = 12.dp, top = 12.dp, bottom = 12.dp), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -214,7 +215,7 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                 if (state.aiChat.isEmpty()) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

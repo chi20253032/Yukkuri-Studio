@@ -42,5 +42,7 @@ class ModelTest {
     fun formatsTime() {
         assertEquals("1:05.50", formatTime(65.5))
         assertEquals("#ff0080", Rgba(255, 0, 128).hex())
+        assertEquals("今日は量子だぜ", studio.yukkuri.ui.displayText("今日は{量子|りょうし}だぜ"))
+        assertEquals("{壊れた", studio.yukkuri.ui.displayText("{壊れた"))
     }
 }
