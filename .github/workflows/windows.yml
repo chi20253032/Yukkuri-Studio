@@ -117,6 +117,17 @@ jobs:
           gradle :composeApp:desktopTest --stacktrace 2>&1 | tee ../gradle-test.log; test ${PIPESTATUS[0]} -eq 0
           echo "gradle-test ok" >> ../steps.log
 
+      - name: Upload UI screenshots (draft)
+        if: always()
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-logs-screens-${{ github.run_number }}
+          name: UI screenshots ${{ github.run_number }}
+          draft: true
+          target_commitish: ${{ github.sha }}
+          files: app/composeApp/build/screenshots/*.png
+
       - name: Package installers (exe + msi)
         shell: bash
         working-directory: app
