@@ -94,9 +94,10 @@ fn init() -> Option<Ctx> {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
         compatible_surface: None,
-    }))?;
+    }))
+    .ok()?;
     let ai = adapter.get_info();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("yukkuri"), ..Default::default() }, None)).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("yukkuri"), ..Default::default() })).ok()?;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("yuv"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
     let entry = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
         binding: b,
@@ -217,7 +218,7 @@ pub fn rgba_to_yuv420_gpu(rgba: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    c.device.poll(wgpu::Maintain::Wait);
+    let _ = c.device.poll(wgpu::PollType::Wait);
     rx.recv().ok()?.ok()?;
     let data = slice.get_mapped_range().to_vec();
     read.unmap();
