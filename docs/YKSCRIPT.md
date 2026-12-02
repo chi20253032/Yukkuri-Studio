@@ -13,7 +13,7 @@ YKScript は Yukkuri Studio の動画を記述する行指向の言語です。A
 
 | コマンド | 説明 | パラメータ |
 |---|---|---|
-| `@project` | 動画全体の設定 | `title="…"` `width=1920` `height=1080` `fps=60` `gap=0.25`(行間秒) `lufs=-14` `ducking=0.6` `karaoke=false`(true で読み上げに合わせて文字を表示) |
+| `@project` | 動画全体の設定 | `title="…"` `width=1920` `height=1080` `fps=60` `gap=0.25`(行間秒) `lufs=-14` `ducking=0.6` `karaoke=false`(true で読み上げに合わせて文字を表示) `subtitle=standard\|yukkuri\|band\|news\|minimal`(字幕デザイン) `ruby=true`(読み仮名表示) `font="フォントファイル"` |
 | `@character` | キャラクター定義（最初の定義で既定キャラは消えます） | `id=reimu`(英数字) `name="霊夢"` `engine=bouyomi\|voicevox\|builtin` `voice=f1`(棒読みちゃん: f1 f2 m1 m2 r1 imd1 dvd jgr / VOICEVOX: 話者ID) `speed=100`(50-300) `pitch=100`(50-200) `volume=100` `side=left\|right\|center\|hidden` `color=#ffffff`(字幕色) `outline=#c81428`(字幕縁色) `hair=#…` `accent=#…` `skin=#…` `images="フォルダ"` `scale=0.42` |
 | `@bg` | 背景 | `color=#102030` / `gradient=#上,#下` / `image="path"` |
 | `@bgm "path"` | BGM（次の @bgm まで、ループ、会話中は自動で音量を下げます） | `volume=0.3` |
@@ -21,6 +21,8 @@ YKScript は Yukkuri Studio の動画を記述する行指向の言語です。A
 | `@scene "タイトル"` | 場面転換（YouTube チャプターになります） | `transition=fade\|slide_left\|slide_right\|slide_up\|pop\|none` |
 | `@telop "テキスト"` | 画面上部の大きな見出しテロップ | `duration=3` `anim=pop` `out=fade` `x=0.5` `y=0.18` `size=0.08` `color=#ffe050` `outline=#…` |
 | `@image "path"` | 画像表示（duration 省略時は次の @scene まで） | `duration=4` `x=0.5` `y=0.42` `scale=0.5`(画面高さ比) `anim=fade` `out=fade` |
+| `@video "path"` | 動画クリップ（音声つき。duration 省略時は動画の長さ） | `duration=` `trim=0`(開始位置秒) `speed=1`(0.25-4) `volume=1` `x=0.5` `y=0.42` `scale=0.6` `anim=fade` `out=fade` |
+| `@hide キャラID` / `@show キャラID` | 立ち絵の非表示 / 再表示（声と字幕はそのまま） | |
 | `@wait 秒` | 間を空ける | |
 
 ## セリフ行
@@ -35,6 +37,7 @@ YKScript は Yukkuri Studio の動画を記述する行指向の言語です。A
 - セリフ中の `{漢字|よみ}` で読みを指定できます（字幕には漢字が表示されます）。
 - `emphasis` に指定した語は字幕で黄色く強調されます。
 - 1 行は 40 文字程度までにし、長い説明は複数行に分けてください。
+- セリフ中の `\\n` で字幕を改行できます。
 
 ## アニメーション名
 `none` `fade` `pop` `slide_left` `slide_right` `slide_up` `shake`

@@ -432,6 +432,12 @@ fn num(v: f64) -> String {
 
 /// Serialize a project back into YKScript (used to give the AI the current state).
 pub fn to_script(p: &Project) -> String {
+    to_script_map(p).0
+}
+
+/// Script plus, for each emitted item, its 1-based line number (item id → line).
+pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
+    let mut map = HashMap::new();
     let mut s = String::new();
     let d = VideoSettings::default();
     s.push_str(&format!("@project title={} width={} height={} fps={}", q(&p.name), p.settings.width, p.settings.height, p.settings.fps));
@@ -477,6 +483,7 @@ pub fn to_script(p: &Project) -> String {
             s.push_str(&format!("@wait {}\n", num(gap)));
             cursor = it.start;
         }
+        map.insert(it.id.clone(), s.lines().count() + 1);
         let anims = |it: &Item, din: Anim, dout: Anim| {
             let mut a = String::new();
             if it.anim_in != din {
@@ -547,7 +554,7 @@ pub fn to_script(p: &Project) -> String {
             ItemKind::Visibility { character, visible } => s.push_str(&format!("@{} {}\n", if *visible { "show" } else { "hide" }, character)),
         }
     }
-    s
+    (s, map)
 }
 
 /// Re-time the project after real voice durations are known.

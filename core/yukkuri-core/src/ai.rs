@@ -33,6 +33,70 @@ pub struct AiResult {
     pub script: Option<String>,
     pub attempts: u32,
     pub errors: Vec<String>,
+    /// line diff against the current script: (op, text) with op "=", "+", "-"
+    #[serde(default)]
+    pub diff: Vec<(String, String)>,
+    /// outline produced in staged mode
+    #[serde(default)]
+    pub outline: Option<String>,
+}
+
+/// Options for one co-creation turn.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiOptions {
+    /// Only these script lines (1-based) may be changed.
+    pub only_lines: Vec<usize>,
+    /// Long videos: write an outline first, then the script.
+    pub staged: bool,
+    /// Extra self-review pass before proposing.
+    pub polish: bool,
+    /// Media files the AI may use (paths).
+    pub assets: Vec<String>,
+}
+
+/// Line-based diff (LCS). Small scripts only (O(n*m)).
+pub fn line_diff(a: &str, b: &str) -> Vec<(String, String)> {
+    let x: Vec<&str> = a.lines().collect();
+    let y: Vec<&str> = b.lines().collect();
+    let (n, m) = (x.len(), y.len());
+    if n * m > 4_000_000 {
+        return y.iter().map(|l| ("+".to_string(), l.to_string())).collect();
+    }
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if x[i] == y[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = vec![];
+    while i < n && j < m {
+        if x[i] == y[j] {
+            out.push(("=".into(), x[i].to_string()));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(("-".into(), x[i].to_string()));
+            i += 1;
+        } else {
+            out.push(("+".into(), y[j].to_string()));
+            j += 1;
+        }
+    }
+    out.extend(x[i..].iter().map(|l| ("-".to_string(), l.to_string())));
+    out.extend(y[j..].iter().map(|l| ("+".to_string(), l.to_string())));
+    out
+}
+
+/// For partial edits: true if only the allowed lines changed (others identical, in order).
+pub fn only_allowed_changed(old: &str, new: &str, allowed: &[usize]) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    let keep: Vec<&str> = old.lines().enumerate().filter(|(i, _)| !allowed.contains(&(i + 1))).map(|(_, l)| l).collect();
+    let mut it = new.lines();
+    keep.iter().all(|k| it.by_ref().any(|l| l == *k))
 }
 
 pub fn system_prompt() -> String {
@@ -62,7 +126,18 @@ pub fn extract_script(reply: &str) -> Option<String> {
         let body = &after[body_start..];
         let Some(end) = body.find("```") else { break };
         if lang.is_empty() || lang.eq_ignore_ascii_case("ykscript") || lang.eq_ignore_ascii_case("yk") {
-            best = Some(body[..end].trim().to_string());
+            // drop "  12| " prefixes if the model echoed the numbered listing
+            let cleaned: Vec<&str> = body[..end]
+                .lines()
+                .map(|l| {
+                    let t = l.trim_start();
+                    match t.split_once("| ") {
+                        Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => rest,
+                        _ => l,
+                    }
+                })
+                .collect();
+            best = Some(cleaned.join("\n").trim().to_string());
         }
         rest = &body[end + 3..];
     }
@@ -127,20 +202,80 @@ pub fn call_claude(cfg: &AiConfig, system: &str, messages: &[ChatMessage]) -> Re
 
 /// Chat turn with automatic validate-and-repair loop.
 pub fn co_create(cfg: &AiConfig, history: &[ChatMessage], current_script: &str, user: &str, call: &dyn Fn(&AiConfig, &str, &[ChatMessage]) -> Result<String, String>) -> Result<AiResult, String> {
+    co_create_ex(cfg, history, current_script, user, &AiOptions::default(), call)
+}
+
+pub fn co_create_ex(
+    cfg: &AiConfig,
+    history: &[ChatMessage],
+    current_script: &str,
+    user: &str,
+    opt: &AiOptions,
+    call: &dyn Fn(&AiConfig, &str, &[ChatMessage]) -> Result<String, String>,
+) -> Result<AiResult, String> {
     let system = system_prompt();
     let mut msgs: Vec<ChatMessage> = history.to_vec();
-    msgs.push(ChatMessage { role: "user".into(), content: format!("現在のプロジェクト:\n```ykscript\n{current_script}\n```\n\n依頼: {user}") });
+    let numbered: String = current_script.lines().enumerate().map(|(i, l)| format!("{:>4}| {l}\n", i + 1)).collect();
+    let mut req = format!("現在のプロジェクト（行番号付き）:\n```\n{numbered}```\n\n依頼: {user}");
+    if !opt.only_lines.is_empty() {
+        req.push_str(&format!(
+            "\n\n【部分修正】変更してよいのは {} 行目だけです。それ以外の行は一字一句そのまま残し、完全な YKScript（行番号なし）を出力してください。",
+            opt.only_lines.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !opt.assets.is_empty() {
+        req.push_str("\n\n使用できる素材ファイル（この中から選んで @image / @bgm / @se / @video に使えます）:\n");
+        for a in opt.assets.iter().take(80) {
+            req.push_str(&format!("- \"{a}\"\n"));
+        }
+    }
+    let mut outline = None;
+    if opt.staged {
+        // step 1: outline only
+        let mut m = msgs.clone();
+        m.push(ChatMessage { role: "user".into(), content: format!("{req}\n\nまず動画の構成案（シーンごとの見出しと要点、各シーンのおおよその秒数）だけを箇条書きで出してください。コードはまだ書かないでください。") });
+        let o = call(cfg, &system, &m)?;
+        req.push_str(&format!("\n\n以下の構成案に沿って、全シーンの YKScript を書いてください:\n{}", strip_script(&o)));
+        outline = Some(strip_script(&o));
+    }
+    msgs.push(ChatMessage { role: "user".into(), content: req });
     let mut errors_seen = vec![];
     for attempt in 1..=3u32 {
         let reply = call(cfg, &system, &msgs)?;
-        let explanation = strip_script(&reply);
-        let Some(code) = extract_script(&reply) else {
-            return Ok(AiResult { explanation, script: None, attempts: attempt, errors: errors_seen });
+        let mut explanation = strip_script(&reply);
+        let Some(mut code) = extract_script(&reply) else {
+            return Ok(AiResult { explanation, script: None, attempts: attempt, errors: errors_seen, diff: vec![], outline });
         };
-        match script::parse(&code) {
-            Ok(_) => return Ok(AiResult { explanation, script: Some(code), attempts: attempt, errors: errors_seen }),
-            Err(errs) => {
-                let list: Vec<String> = errs.iter().map(|e| e.to_string()).collect();
+        let mut problem: Option<Vec<String>> = match script::parse(&code) {
+            Ok(_) => None,
+            Err(errs) => Some(errs.iter().map(|e| e.to_string()).collect()),
+        };
+        if problem.is_none() && !only_allowed_changed(current_script, &code, &opt.only_lines) {
+            problem = Some(vec!["指定した行以外も変更されています。指定した行だけを変更してください".into()]);
+        }
+        match problem {
+            None => {
+                if opt.polish {
+                    // self-review pass: improve tempo / expressions / emphasis without breaking syntax
+                    let mut m = msgs.clone();
+                    m.push(ChatMessage { role: "assistant".into(), content: reply.clone() });
+                    m.push(ChatMessage {
+                        role: "user".into(),
+                        content: "この台本を自分でレビューし、テンポ・掛け合い・表情・強調語・読み指定を改善した完全な YKScript を出力してください。改善点を1〜3行で説明してください。".into(),
+                    });
+                    if let Ok(r2) = call(cfg, &system, &m) {
+                        if let Some(c2) = extract_script(&r2) {
+                            if script::parse(&c2).is_ok() && only_allowed_changed(current_script, &c2, &opt.only_lines) {
+                                code = c2;
+                                explanation = format!("{explanation}\n\n推敲: {}", strip_script(&r2));
+                            }
+                        }
+                    }
+                }
+                let diff = line_diff(current_script, &code);
+                return Ok(AiResult { explanation, script: Some(code), attempts: attempt, errors: errors_seen, diff, outline });
+            }
+            Some(list) => {
                 errors_seen.extend(list.clone());
                 msgs.push(ChatMessage { role: "assistant".into(), content: reply });
                 msgs.push(ChatMessage {
@@ -182,6 +317,38 @@ mod tests {
         assert_eq!(r.attempts, 2);
         assert_eq!(r.script.unwrap(), "reimu: こんにちは");
         assert_eq!(r.explanation, "直しました");
+    }
+
+    #[test]
+    fn diff_and_partial_edit_guard() {
+        let d = line_diff("a\nb\nc", "a\nB\nc\nd");
+        let ops: String = d.iter().map(|(o, _)| o.as_str()).collect();
+        assert_eq!(ops, "=-+=+");
+        assert!(only_allowed_changed("a\nb\nc", "a\nX\nc", &[2]));
+        assert!(!only_allowed_changed("a\nb\nc", "Z\nX\nc", &[2]));
+    }
+
+    #[test]
+    fn staged_and_polish() {
+        let n = Cell::new(0);
+        let fake = |_: &AiConfig, _: &str, m: &[ChatMessage]| -> Result<String, String> {
+            n.set(n.get() + 1);
+            let last = &m.last().unwrap().content;
+            Ok(if last.contains("構成案（シーンごと") {
+                "- 導入\n- 本編".into()
+            } else if last.contains("レビュー") {
+                "良くしました\n```ykscript\nreimu(happy): こんにちは！\n```".into()
+            } else {
+                assert!(last.contains("構成案に沿って"));
+                "```ykscript\nreimu: こんにちは\n```".into()
+            })
+        };
+        let opt = AiOptions { staged: true, polish: true, ..Default::default() };
+        let r = co_create_ex(&AiConfig::default(), &[], "", "作って", &opt, &fake).unwrap();
+        assert_eq!(n.get(), 3);
+        assert_eq!(r.outline.as_deref(), Some("- 導入\n- 本編"));
+        assert_eq!(r.script.unwrap(), "reimu(happy): こんにちは！");
+        assert!(r.diff.iter().any(|(o, _)| o == "+"));
     }
 
     #[test]

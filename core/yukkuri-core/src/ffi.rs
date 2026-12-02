@@ -43,13 +43,25 @@ pub unsafe extern "C" fn yk_call(json_cmd: *const c_char) -> *mut c_char {
         }
         if cmd["cmd"] == "ai_chat" {
             // the network round-trip must not block preview rendering: release the lock meanwhile
-            let (cfg, current) = {
+            let (cfg, current, assets) = {
                 let e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
-                (e.config.ai.clone(), crate::script::to_script(&e.project))
+                (e.config.ai.clone(), crate::script::to_script(&e.project), e.asset_files())
             };
             let history: Vec<crate::ai::ChatMessage> = serde_json::from_value(cmd["history"].clone()).unwrap_or_default();
-            let msg = cmd["message"].as_str().unwrap_or_default();
-            return crate::ai::co_create(&cfg, &history, &current, msg, &crate::ai::call_claude).map(|r| serde_json::to_value(r).unwrap());
+            let msg = cmd["message"].as_str().unwrap_or_default().to_string();
+            let mut opt: crate::ai::AiOptions = serde_json::from_value(cmd["options"].clone()).unwrap_or_default();
+            if opt.assets.is_empty() {
+                opt.assets = assets;
+            }
+            let r = crate::ai::co_create_ex(&cfg, &history, &current, &msg, &opt, &crate::ai::call_claude);
+            // keep the conversation with the project
+            if let Ok(res) = &r {
+                let mut e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
+                e.project.ai_history.push(crate::model::AiTurn { role: "user".into(), content: msg.clone() });
+                e.project.ai_history.push(crate::model::AiTurn { role: "assistant".into(), content: res.explanation.clone() });
+                e.dirty = true;
+            }
+            return r.map(|r| serde_json::to_value(r).unwrap());
         }
         let mut e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
         e.handle(&cmd)

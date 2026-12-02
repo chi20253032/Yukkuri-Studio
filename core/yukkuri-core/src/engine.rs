@@ -165,6 +165,32 @@ impl Engine {
         self.mix_cache = None;
     }
 
+    /// Media files next to the project (for AI suggestions): up to 200 paths.
+    pub fn asset_files(&self) -> Vec<String> {
+        let Some(p) = &self.path else { return vec![] };
+        let Some(dir) = std::path::Path::new(p).parent() else { return vec![] };
+        let exts = ["png", "jpg", "jpeg", "webp", "gif", "mp3", "wav", "ogg", "m4a", "flac", "mp4", "mov", "mkv", "webm"];
+        let mut out = vec![];
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        while let Some((d, depth)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    if depth < 3 {
+                        stack.push((path, depth + 1));
+                    }
+                } else if path.extension().is_some_and(|x| exts.contains(&x.to_string_lossy().to_lowercase().as_str())) {
+                    out.push(path.to_string_lossy().to_string());
+                    if out.len() >= 200 {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn voices(&self) -> HashMap<String, Voiced> {
         self.voices.iter().map(|(k, v)| (k.clone(), v.voiced.clone())).collect()
     }
@@ -620,6 +646,35 @@ impl Engine {
                 list.extend(export::available_encoders());
                 Ok(json!({"encoders": list, "ffmpeg": export::find_ffmpeg().is_some(), "auto": export::resolve_encoder("auto"), "gpu": crate::gpu::info()}))
             }
+            "rec_start" => {
+                let opt: crate::recorder::RecordOptions = serde_json::from_value(cmd["options"].clone()).unwrap_or_default();
+                crate::recorder::enable_hotkeys();
+                crate::recorder::start(&opt)?;
+                Ok(serde_json::to_value(crate::recorder::status()).unwrap())
+            }
+            "rec_stop" => {
+                let f = crate::recorder::stop()?;
+                Ok(json!({"file": f}))
+            }
+            "rec_replay" => Ok(json!({"file": crate::recorder::save_replay()?})),
+            "rec_status" => Ok(serde_json::to_value(crate::recorder::status()).unwrap()),
+            "rec_hotkeys" => {
+                crate::recorder::enable_hotkeys();
+                Ok(json!({}))
+            }
+            "add_video" => {
+                // place a video file (e.g. a fresh recording) at time t on the video layer
+                let path = s("path").ok_or("path が必要です")?;
+                let t = cmd["start"].as_f64().unwrap_or(0.0);
+                let dur = crate::video::probe_duration(&path).unwrap_or(5.0).max(0.1);
+                self.checkpoint();
+                let mut it = Item::new(layers::VIDEO, t, dur, ItemKind::Video { path, x: 0.5, y: 0.42, scale: 0.6, trim: 0.0, speed: 1.0, volume: 1.0 });
+                it.anim_in = Anim::Fade;
+                it.anim_out = Anim::Fade;
+                self.project.items.push(it);
+                self.project.sort_items();
+                Ok(self.state())
+            }
             "gpu_info" => Ok(serde_json::to_value(crate::gpu::info()).unwrap()),
             "set_gpu" => {
                 crate::gpu::set_enabled(cmd["enabled"].as_bool().unwrap_or(true));
@@ -665,7 +720,10 @@ impl Engine {
                 Ok(json!({}))
             }
             "chapters" => Ok(json!({"text": export::youtube_chapters(&self.project)})),
-            "script_get" => Ok(json!({"script": script::to_script(&self.project)})),
+            "script_get" => {
+                let (text, map) = script::to_script_map(&self.project);
+                Ok(json!({"script": text, "lines": map}))
+            }
             "script_check" => match script::parse(&s("script").unwrap_or_default()) {
                 Ok(p) => Ok(json!({"valid": true, "lines": p.lines().len(), "duration": p.duration()})),
                 Err(e) => Ok(json!({"valid": false, "errors": e.iter().map(|e| json!({"line": e.line, "message": e.message})).collect::<Vec<_>>()})),

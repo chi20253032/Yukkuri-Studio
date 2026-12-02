@@ -13,6 +13,7 @@ pub mod ffi;
 pub mod kana;
 pub mod model;
 pub mod playback;
+pub mod recorder;
 pub mod render;
 pub mod script;
 pub mod video;
