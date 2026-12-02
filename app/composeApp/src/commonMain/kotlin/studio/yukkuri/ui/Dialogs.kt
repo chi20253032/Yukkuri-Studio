@@ -141,9 +141,13 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                                     if (dir.isBlank()) return@launch
                                     val r = state.core.call("install_bouyomi_plugin", mapOf("dir" to str(dir)))
                                     c = c.copy(engines = c.engines.copy(bouyomiDir = dir))
-                                    test = "プラグインを導入しました。棒読みちゃんを再起動し、プラグインタブで有効にしてください: " + r["installed"]?.jsonPrimitive?.content
+                                    val removed = r["removed"]?.jsonArray?.size ?: 0
+                                    val pending = r["pending_delete"]?.jsonArray?.size ?: 0
+                                    test = "プラグイン v" + r["version"]?.jsonPrimitive?.content + " を導入しました" +
+                                        (if (removed + pending > 0) "（旧バージョン ${removed + pending} 件を削除）" else "") +
+                                        "。棒読みちゃんを再起動し、プラグインタブで有効にしてください。"
                                 }
-                            }) { Text("棒読みちゃんにプラグインを導入") }
+                            }) { Text("棒読みちゃんにプラグインを導入・更新") }
                             OutlinedTextField(c.engines.bouyomiAddr, { c = c.copy(engines = c.engines.copy(bouyomiAddr = it)) }, label = { Text("プラグインのアドレス") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(onClick = {

@@ -104,8 +104,15 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         checkBouyomi()
     }
 
+    private var warnedOutdated = false
+
     suspend fun checkBouyomi() {
-        bouyomiConnected = runCatching { core.call("bouyomi_status")["connected"]?.jsonPrimitive?.booleanOrNull }.getOrNull()
+        val r = runCatching { core.call("bouyomi_status") }.getOrNull()
+        bouyomiConnected = r?.get("connected")?.jsonPrimitive?.booleanOrNull
+        if (r?.get("outdated")?.jsonPrimitive?.booleanOrNull == true && !warnedOutdated) {
+            warnedOutdated = true
+            toast("棒読みちゃんのプラグインが古いバージョンです（v${r["plugin_version"]?.jsonPrimitive?.content}）。設定 → 音声 →「棒読みちゃんにプラグインを導入」で更新してください。")
+        }
     }
 
     suspend fun refreshRecent() {

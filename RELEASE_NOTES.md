@@ -1,12 +1,18 @@
-## Yukkuri Studio 1.0.0
+## Yukkuri Studio 1.0.1
 
-ゆっくり実況・解説動画制作アプリの最初の正式版です。
+### 1.0.1 の変更
+- 棒読みちゃんプラグインが読み込めない問題を修正（.NET Framework 3.5 / CLR 2.0 向けにビルド）
+- プラグインの導入・更新時に旧バージョンを自動で削除
+- 古いプラグインに接続したときに更新を案内
+- 字幕のカラオケ表示を既定でオフ、魔理沙の字幕を黄色に
+- Android 版の画面崩れ・戻るボタン・AI 通信などを修正
+
 
 | ファイル | 対象 |
 |---|---|
-| `YukkuriStudio-Setup-1.0.0.exe` | Windows インストーラー（推奨） |
-| `YukkuriStudio-1.0.0.msi` | Windows MSI |
-| `YukkuriStudio-1.0.0.apk` | Android 8.0 以上 |
+| `YukkuriStudio-Setup-1.0.1.exe` | Windows インストーラー（推奨） |
+| `YukkuriStudio-1.0.1.msi` | Windows MSI |
+| `YukkuriStudio-1.0.1.apk` | Android 8.0 以上 |
 
 - 棒読みちゃん連携による本物のゆっくりボイス（設定 → 音声 →「棒読みちゃんにプラグインを導入」）
 - YMM4 と同じ下部入力欄、音素口パク、禁則処理付き字幕、ラウドネス自動調整、BGM 自動ダッキング

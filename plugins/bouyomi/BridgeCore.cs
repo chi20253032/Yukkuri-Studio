@@ -67,7 +67,7 @@ namespace YukkuriStudio.Bouyomi
 
     public sealed class BridgeServer
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
         private readonly Dictionary<string, AquesVoice> voices = new Dictionary<string, AquesVoice>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> loadErrors = new List<string>();
         private TcpListener listener;

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "1.0.0"
+  APP_VERSION: "1.0.1"
 
 jobs:
   rust-tests:
@@ -84,7 +84,7 @@ jobs:
             $exe = Get-ChildItem bc -Recurse -Filter BouyomiChan.exe | Select-Object -First 1
             if ($exe) { $ref = $exe.FullName; Write-Host "referencing $ref" }
           } catch { Write-Host "BouyomiChan download failed, using stub: $_" }
-          ./build.ps1 -Out out -BouyomiExe $ref *>&1 | Tee-Object -FilePath ../../plugin-build.log
+          ./build.ps1 -Out out -BouyomiExe "$ref" *>&1 | Tee-Object -FilePath ../../plugin-build.log
           if (-not (Test-Path out/YukkuriBridge.exe)) { throw "plugin build produced nothing" }
           "plugin ok" | Out-File -Append ../../steps.log
 

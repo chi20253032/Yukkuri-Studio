@@ -678,23 +678,85 @@ impl Engine {
                 Ok(serde_json::to_value(r).unwrap())
             }
             "bouyomi_status" => match voice::bouyomi::Bouyomi::new(&self.config.engines.bouyomi_addr).ping() {
-                Ok(v) => Ok(json!({"connected": true, "info": v})),
+                Ok(v) => {
+                    let current = v["version"].as_str().unwrap_or("").to_string();
+                    Ok(json!({"connected": true, "info": v, "plugin_version": current, "bundled_version": BOUYOMI_PLUGIN_VERSION, "outdated": !current.is_empty() && current != BOUYOMI_PLUGIN_VERSION && current != "mock"}))
+                }
                 Err(e) => Ok(json!({"connected": false, "error": e})),
             },
             "voicevox_speakers" => voice::voicevox::Voicevox::new(&self.config.engines.voicevox_url).speakers().map(|v| json!({"speakers": v})),
             "install_bouyomi_plugin" => {
                 let dir = s("dir").ok_or("dir が必要です")?;
-                let src = crate::resource_dirs().into_iter().map(|d| d.join("bouyomi").join("Plugin_YukkuriStudio.dll")).find(|p| p.exists()).ok_or("プラグイン DLL が同梱されていません")?;
-                let dst = std::path::Path::new(&dir).join("Plugin_YukkuriStudio.dll");
-                std::fs::copy(&src, &dst).map_err(|e| format!("コピーに失敗しました（棒読みちゃんを終了してから再試行してください）: {e}"))?;
+                let r = install_bouyomi_plugin(std::path::Path::new(&dir))?;
                 self.config.engines.bouyomi_dir = dir.clone();
                 self.save_config();
-                Ok(json!({"installed": dst.to_string_lossy()}))
+                Ok(r)
             }
             "bouyomi_voices" => Ok(json!({"voices": voice::bouyomi::VOICES.iter().map(|(id, n)| json!({"id": id, "name": n})).collect::<Vec<_>>()})),
             _ => Err(format!("unknown command: {c}")),
         }
     }
+}
+
+/// Bundled plugin version (must match `BridgeServer.Version` in plugins/bouyomi/BridgeCore.cs).
+pub const BOUYOMI_PLUGIN_VERSION: &str = "1.0.1";
+
+/// Install the BouyomiChan plugin into `dir`, removing every older copy first.
+/// Old copies that BouyomiChan currently has loaded (locked) are renamed to `*.old` and deleted on
+/// the next install; Windows lets a loaded DLL be renamed but not deleted.
+pub fn install_bouyomi_plugin(dir: &std::path::Path) -> Result<Value, String> {
+    if !dir.is_dir() {
+        return Err(format!("フォルダが見つかりません: {}", dir.display()));
+    }
+    let src = crate::resource_dirs()
+        .into_iter()
+        .map(|d| d.join("bouyomi").join("Plugin_YukkuriStudio.dll"))
+        .find(|p| p.exists())
+        .ok_or("プラグイン DLL が同梱されていません")?;
+    install_plugin_from(&src, dir)
+}
+
+fn install_plugin_from(src: &std::path::Path, dir: &std::path::Path) -> Result<Value, String> {
+    let mut removed = vec![];
+    let mut renamed = vec![];
+    // BouyomiChan loads plugins from its own folder; also sweep one level of sub-folders
+    // (users sometimes put plugins in "Plugin" or similar).
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+    }
+    for d in &dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !name.starts_with("plugin_yukkuristudio") {
+                continue;
+            }
+            match std::fs::remove_file(&p) {
+                Ok(()) => removed.push(p.to_string_lossy().to_string()),
+                Err(_) if name.ends_with(".dll") => {
+                    // locked by a running BouyomiChan: move it out of the way
+                    let old = p.with_file_name(format!("{}.{}.old", name, now()));
+                    if std::fs::rename(&p, &old).is_ok() {
+                        renamed.push(old.to_string_lossy().to_string());
+                    } else {
+                        return Err("旧バージョンのプラグインを置き換えられません。棒読みちゃんを終了してから再試行してください".into());
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let dst = dir.join("Plugin_YukkuriStudio.dll");
+    std::fs::copy(src, &dst).map_err(|e| format!("コピーに失敗しました（棒読みちゃんを終了してから再試行してください）: {e}"))?;
+    Ok(json!({
+        "installed": dst.to_string_lossy(),
+        "version": BOUYOMI_PLUGIN_VERSION,
+        "removed": removed,
+        "pending_delete": renamed,
+        "restart_required": true,
+    }))
 }
 
 /// Global engine for the FFI layer.
@@ -757,6 +819,24 @@ mod tests {
         assert!(out["script"].as_str().unwrap().contains("a(happy): こんにちは"));
         let chk = e.handle(&json!({"cmd":"script_check","script":"zz: x"})).unwrap();
         assert_eq!(chk["valid"], false);
+    }
+
+    #[test]
+    fn plugin_install_removes_old_versions() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("new.dll");
+        std::fs::write(&src, b"NEW").unwrap();
+        let bc = d.path().join("BouyomiChan");
+        std::fs::create_dir_all(bc.join("Plugin")).unwrap();
+        std::fs::write(bc.join("Plugin_YukkuriStudio.dll"), b"OLD").unwrap();
+        std::fs::write(bc.join("plugin_yukkuristudio.dll.123.old"), b"OLDER").unwrap();
+        std::fs::write(bc.join("Plugin").join("Plugin_YukkuriStudio_v0.9.dll"), b"OLD2").unwrap();
+        std::fs::write(bc.join("Plugin_Other.dll"), b"KEEP").unwrap();
+        let r = install_plugin_from(&src, &bc).unwrap();
+        assert_eq!(r["removed"].as_array().unwrap().len(), 3);
+        assert_eq!(std::fs::read(bc.join("Plugin_YukkuriStudio.dll")).unwrap(), b"NEW");
+        assert!(bc.join("Plugin_Other.dll").exists());
+        assert!(!bc.join("Plugin").join("Plugin_YukkuriStudio_v0.9.dll").exists());
     }
 
     #[test]
