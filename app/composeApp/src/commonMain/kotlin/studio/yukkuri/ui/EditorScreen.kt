@@ -123,7 +123,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
         }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                AssetPanel(state, onEditCharacter = { editCharacter = it }, modifier = Modifier.width(250.dp).fillMaxHeight())
+                AssetPanel(state, onEditCharacter = { editCharacter = it }, modifier = Modifier.width(270.dp).fillMaxHeight())
                 PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
                 AnimatedVisibility(state.aiOpen, enter = expandHorizontally(), exit = shrinkHorizontally()) {
                     AiPanel(state, Modifier.width(400.dp).fillMaxHeight())
@@ -207,21 +207,21 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
             Text("キャラクター", style = MaterialTheme.typography.titleSmall)
             p.characters.forEach { c ->
                 ListItem(
-                    headlineContent = { Text(c.name) },
-                    supportingContent = { Text("${c.voice.engine.label} / ${c.voice.voice}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    headlineContent = { Text(c.name, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text("${c.voice.engine.label} / ${c.voice.voice}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) },
                     leadingContent = {
                         Box(Modifier.size(36.dp).clip(MaterialShapes.Circle.toShape()).background(Color(c.outline.r, c.outline.g, c.outline.b)), contentAlignment = Alignment.Center) {
                             Text(c.name.take(1), color = Color.White)
                         }
                     },
                     trailingContent = {
-                        Row {
+                        Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
                             val visible = p.characterVisible(c.id, state.time)
-                            IconButton(onClick = {
+                            IconButton(modifier = Modifier.size(36.dp), onClick = {
                                 // show/hide the portrait from the playhead on (voice & subtitles continue)
                                 state.addItem(Item(id = "", layer = Layers.SCENE, start = state.time, duration = 0.1, kind = ItemKind.Visibility(c.id, !visible)))
-                            }) { Icon(if (visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (visible) "立ち絵を隠す" else "立ち絵を表示") }
-                            IconButton(onClick = { onEditCharacter(c) }) { Icon(Icons.Filled.Edit, "編集") }
+                            }) { Icon(if (visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (visible) "立ち絵を隠す" else "立ち絵を表示", Modifier.size(20.dp)) }
+                            IconButton(modifier = Modifier.size(36.dp), onClick = { onEditCharacter(c) }) { Icon(Icons.Filled.Edit, "編集", Modifier.size(20.dp)) }
                         }
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
