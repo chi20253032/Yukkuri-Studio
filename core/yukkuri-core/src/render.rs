@@ -338,12 +338,19 @@ impl Renderer {
                 let show = 2.2f32;
                 if since < show && !title.is_empty() {
                     let a = if since < 0.3 { since / 0.3 } else if since > show - 0.4 { (show - since) / 0.4 } else { 1.0 };
-                    let size = hf * 0.075;
-                    let band = Rect::from_xywh(0.0, hf * 0.08, wf * (0.3 + 0.7 * ease_out_back((since / 0.4).min(1.0)).min(1.0)), size * 1.7);
-                    if let Some(b) = band {
-                        pm.fill_rect(b, &paint(Rgba(20, 20, 30, 200), a), Transform::identity(), None);
+                    // compact chapter badge in the top-left corner (never covers telops)
+                    let size = hf * 0.042;
+                    let slide = (1.0 - ease_out_back((since / 0.4).min(1.0)).min(1.0)) * hf * 0.3;
+                    let bw = size * (title.chars().count() as f32 + 1.6);
+                    let (bx, by) = (hf * 0.03 - slide, hf * 0.03);
+                    if let Some(b) = Rect::from_xywh(bx, by, bw, size * 1.6) {
+                        let mut pb = PathBuilder::new();
+                        rounded_rect(&mut pb, b, size * 0.8);
+                        if let Some(path) = pb.finish() {
+                            pm.fill_path(&path, &paint(Rgba(230, 60, 80, 235), a), FillRule::Winding, Transform::identity(), None);
+                        }
                     }
-                    self.draw_text_block(&mut pm, &[title.clone()], (wf * 0.5, hf * 0.08 + size * 0.85), size, &|_| Rgba::WHITE, Rgba(230, 60, 80, 255), size * 0.08, a, None);
+                    self.draw_text_block(&mut pm, &[title.clone()], (bx + bw / 2.0, by + size * 0.8), size, &|_| Rgba::WHITE, Rgba(120, 20, 40, 255), size * 0.06, a, None);
                 }
             }
         }
