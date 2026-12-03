@@ -37,7 +37,7 @@ pub fn ensure_bridge(cfg: &super::EngineConfig) {
     let exe = crate::resource_dirs().into_iter().map(|d| d.join("bouyomi").join("YukkuriBridge.exe")).find(|p| p.exists());
     let Some(exe) = exe else { return };
     let port = cfg.bouyomi_addr.rsplit(':').next().unwrap_or("50801").to_string();
-    if let Ok(c) = std::process::Command::new(exe).arg(&cfg.bouyomi_dir).arg(port).spawn() {
+    if let Ok(c) = crate::quiet_command(exe).arg(&cfg.bouyomi_dir).arg(port).spawn() {
         *g = Some(c);
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(150));

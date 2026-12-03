@@ -157,7 +157,7 @@ private fun PreviewPane(state: AppState, modifier: Modifier, compact: Boolean = 
         ) {
             val img = state.preview
             if (img != null) {
-                Image(img, "プレビュー", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                Image(img, "プレビュー", contentScale = ContentScale.Fit, filterQuality = androidx.compose.ui.graphics.FilterQuality.High, modifier = Modifier.fillMaxSize())
             } else {
                 LoadingIndicator()
             }

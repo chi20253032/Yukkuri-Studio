@@ -1,10 +1,19 @@
+## Yukkuri Studio 1.1.1
+
+### 1.1.1 の変更
+- 字幕が消えるときのアニメーションを追加（フェード＋わずかに下へ）
+- プレビューを書き出しと同じ解像度・同じ描画で表示（出力と同じ画質）
+- 描画を約3倍高速化（背景・立ち絵・字幕の描画結果を再利用）
+- Windows で書き出し・音声読み込み時に黒いコンソール画面が一瞬出る不具合を修正
+- 書き出し画面を開くたびにエンコーダー検出で待たされる問題を修正
+
 ## Yukkuri Studio 1.1.0
 
 | ファイル | 対象 |
 |---|---|
-| `YukkuriStudio-Setup-1.1.0.exe` | Windows インストーラー（推奨） |
-| `YukkuriStudio-1.1.0.msi` | Windows MSI |
-| `YukkuriStudio-1.1.0.apk` | Android 8.0 以上 |
+| `YukkuriStudio-Setup-1.1.1.exe` | Windows インストーラー（推奨） |
+| `YukkuriStudio-1.1.1.msi` | Windows MSI |
+| `YukkuriStudio-1.1.1.apk` | Android 8.0 以上 |
 
 ### 新機能
 - **動画クリップ**：タイムラインに動画を配置（トリミング・速度・音量・位置/大きさ・ワイプ・フェード）。YKScript の `@video`

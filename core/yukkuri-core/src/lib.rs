@@ -52,3 +52,15 @@ pub fn default_data_dir() -> PathBuf {
     }
     std::env::temp_dir().join("yukkuri-studio")
 }
+
+/// Create a command that never opens a console window on Windows (GUI app spawning FFmpeg etc.).
+pub fn quiet_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}

@@ -171,7 +171,7 @@ pub fn load_audio_file(path: &str) -> Result<Clip, String> {
         return Clip::from_wav(&bytes);
     }
     let ff = crate::export::find_ffmpeg().ok_or("ffmpeg not found (needed to decode non-WAV audio)")?;
-    let mut child = std::process::Command::new(ff)
+    let mut child = crate::quiet_command(ff)
         .args(["-v", "error", "-i", path, "-f", "wav", "-ac", "1", "-ar", "48000", "-"])
         .stdout(std::process::Stdio::piped())
         .stdin(std::process::Stdio::null())

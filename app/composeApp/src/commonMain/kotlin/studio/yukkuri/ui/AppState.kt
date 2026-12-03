@@ -258,7 +258,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         Item(id = "", layer = layer, start = time, duration = duration, animIn = Anim.Fade, animOut = Anim.Fade, kind = kind)
 
     // ---------- preview ----------
-    fun requestFrame(w: Int = 960) {
+    /** Preview renders at the export resolution (same renderer, same quality as the output). */
+    fun requestFrame(w: Int = previewWidth()) {
         val p = project ?: return
         val h = (w.toLong() * p.settings.height / p.settings.width.coerceAtLeast(1)).toInt().coerceAtLeast(2)
         renderJob?.cancel()
@@ -267,6 +268,12 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
             val img = withContext(Dispatchers.Default) { core.render(t, w, h)?.let { platform.rgbaToImage(it, w, h) } }
             if (img != null) preview = img
         }
+    }
+
+    fun previewWidth(): Int {
+        val full = (project?.settings?.width ?: 1920).coerceIn(320, 3840)
+        // phones: full quality when paused, lighter while playing
+        return if (!platform.isDesktop && playing) full.coerceAtMost(1280) else full
     }
 
     fun seek(t: Double) {
@@ -291,7 +298,7 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
                 val pos = runCatching { core.call("playback") }.getOrNull()
                 val audioPlaying = pos?.get("playing")?.jsonPrimitive?.booleanOrNull == true
                 time = if (audioPlaying) pos!!["t"]!!.jsonPrimitive.doubleOrNull ?: time else startT + (platform.now() - startWall) / 1000.0
-                val w = 960
+                val w = previewWidth()
                 val p = project ?: break
                 val h = (w.toLong() * p.settings.height / p.settings.width).toInt()
                 val t = time

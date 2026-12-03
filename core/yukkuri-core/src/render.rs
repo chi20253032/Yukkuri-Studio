@@ -56,6 +56,9 @@ impl Fonts {
     }
 }
 
+/// Duration of the subtitle exit animation (seconds).
+pub const SUBTITLE_EXIT: f64 = 0.18;
+
 /// Characters that must not start a line (kinsoku).
 const NO_START: &str = "、。，．・：；？！ー）」』】〉》〕ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ…‥～!?),.";
 const NO_END: &str = "（「『【〈《〔(";
@@ -194,6 +197,52 @@ pub struct Renderer {
     pub video: crate::video::VideoCache,
     video_sizes: Mutex<HashMap<String, Option<(u32, u32)>>>,
     extra_fonts: Mutex<HashMap<String, Option<Arc<FontVec>>>>,
+    text_cache: Mutex<TextCache>,
+    sprites: Mutex<HashMap<u64, Arc<Pixmap>>>,
+    backgrounds: Mutex<Option<(String, u32, u32, Arc<Pixmap>)>>,
+}
+
+/// Rasterized text (straight RGBA fill + outline coverage), reused across frames.
+pub struct TextPatch {
+    mw: usize,
+    mh: usize,
+    fill: Vec<[u8; 4]>,
+    outl: Vec<u8>,
+}
+
+/// Small LRU keyed by a hash of text + style (bounded by total pixels).
+#[derive(Default)]
+pub struct TextCache {
+    map: HashMap<u64, (Arc<TextPatch>, u64)>,
+    tick: u64,
+    pixels: usize,
+}
+
+impl TextCache {
+    const MAX_PIXELS: usize = 24_000_000; // ~120 MB at 5 bytes/px
+
+    fn get(&mut self, k: u64) -> Option<Arc<TextPatch>> {
+        self.tick += 1;
+        let t = self.tick;
+        self.map.get_mut(&k).map(|e| {
+            e.1 = t;
+            e.0.clone()
+        })
+    }
+
+    fn put(&mut self, k: u64, p: Arc<TextPatch>) {
+        self.tick += 1;
+        self.pixels += p.mw * p.mh;
+        if let Some(old) = self.map.insert(k, (p, self.tick)) {
+            self.pixels -= old.0.mw * old.0.mh;
+        }
+        while self.pixels > Self::MAX_PIXELS && self.map.len() > 1 {
+            let oldest = *self.map.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k).unwrap();
+            if let Some((p, _)) = self.map.remove(&oldest) {
+                self.pixels -= p.mw * p.mh;
+            }
+        }
+    }
 }
 
 /// Extra text options (subtitle styles).
@@ -217,6 +266,9 @@ impl Renderer {
             video: Default::default(),
             video_sizes: Mutex::new(HashMap::new()),
             extra_fonts: Mutex::new(HashMap::new()),
+            text_cache: Mutex::new(TextCache::default()),
+            sprites: Mutex::new(HashMap::new()),
+            backgrounds: Mutex::new(None),
         }
     }
 
@@ -244,6 +296,8 @@ impl Renderer {
 
     pub fn clear_cache(&self) {
         self.images.lock().unwrap().map.clear();
+        self.sprites.lock().unwrap().clear();
+        *self.backgrounds.lock().unwrap() = None;
         self.video.clear();
         self.video_sizes.lock().unwrap().clear();
     }
@@ -283,7 +337,7 @@ impl Renderer {
             .filter_map(|i| if let ItemKind::Background { background: b } = &i.kind { Some(b.clone()) } else { None })
             .last()
             .unwrap_or_else(|| p.settings.background.clone());
-        self.draw_background(&mut pm, &bg);
+        self.draw_background_cached(&mut pm, &bg);
 
         // images (in layer order)
         let mut active: Vec<&Item> = p.items.iter().filter(|i| i.active(t)).collect();
@@ -364,11 +418,19 @@ impl Renderer {
             }
         }
 
-        // subtitle
+        // subtitle (with exit animation: fades/drifts out after the line ends)
         if let Some(it) = speaking {
             if let Some(line) = it.as_line() {
-                self.draw_subtitle(&mut pm, ctx, it, line, t);
+                self.draw_subtitle(&mut pm, ctx, it, line, t, 0.0);
             }
+        } else if let Some(it) = p
+            .items
+            .iter()
+            .filter(|i| i.as_line().is_some() && i.end() <= t && t < i.end() + SUBTITLE_EXIT)
+            .max_by(|a, b| a.end().total_cmp(&b.end()))
+        {
+            let exit = ((t - it.end()) / SUBTITLE_EXIT) as f32;
+            self.draw_subtitle(&mut pm, ctx, it, it.as_line().unwrap(), t, exit);
         }
 
         // scene transitions + titles
@@ -422,6 +484,23 @@ impl Renderer {
             }
         }
         pm
+    }
+
+    /// Backgrounds are identical across frames: render once per (background, size) and copy.
+    fn draw_background_cached(&self, pm: &mut Pixmap, bg: &Background) {
+        let key = serde_json::to_string(bg).unwrap_or_default();
+        let (w, h) = (pm.width(), pm.height());
+        {
+            let g = self.backgrounds.lock().unwrap();
+            if let Some((k, bw, bh, img)) = g.as_ref() {
+                if *k == key && *bw == w && *bh == h {
+                    pm.data_mut().copy_from_slice(img.data());
+                    return;
+                }
+            }
+        }
+        self.draw_background(pm, bg);
+        *self.backgrounds.lock().unwrap() = Some((key, w, h, Arc::new(pm.clone())));
     }
 
     fn draw_background(&self, pm: &mut Pixmap, bg: &Background) {
@@ -486,7 +565,39 @@ impl Renderer {
         match &ch.appearance {
             Appearance::Images { dir } => self.draw_image_character(pm, dir, expr, mouth, open, blink, cx, bottom + bounce, size * breathe, ch.side == Side::Left),
             Appearance::Builtin { hair, accent, skin } => {
-                draw_builtin_character(pm, *hair, *accent, *skin, expr, mouth, open, blink, cx, bottom + bounce, size, breathe, ch.side == Side::Left)
+                // render the pose once into a sprite (cached), then place it with the breathing/bounce transform
+                let oq = (open * 8.0).round() / 8.0;
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hs = std::collections::hash_map::DefaultHasher::new();
+                    (hair.0, hair.1, hair.2, accent.0, accent.1, accent.2, skin.0, skin.1, skin.2).hash(&mut hs);
+                    (expr.name(), mouth, (oq * 8.0) as u8, blink, size.to_bits()).hash(&mut hs);
+                    hs.finish()
+                };
+                let sw = (size * 1.4).ceil().max(4.0) as u32;
+                let sh = (size * 1.35).ceil().max(4.0) as u32;
+                let sprite = {
+                    let hit = self.sprites.lock().unwrap().get(&key).cloned();
+                    match hit {
+                        Some(sp) => sp,
+                        None => {
+                            let mut sp = Pixmap::new(sw, sh).unwrap();
+                            draw_builtin_character(&mut sp, *hair, *accent, *skin, expr, mouth, oq, blink, sw as f32 / 2.0, sh as f32 - size * 0.02, size, 1.0, false);
+                            let sp = Arc::new(sp);
+                            let mut m = self.sprites.lock().unwrap();
+                            if m.len() > 400 {
+                                m.clear();
+                            }
+                            m.insert(key, sp.clone());
+                            sp
+                        }
+                    }
+                };
+                // anchor: bottom-centre of the sprite = (cx, bottom + bounce); breathe stretches vertically
+                let base_y = bottom + bounce + size * 0.02;
+                let tr = Transform::from_row(1.0, 0.0, 0.0, breathe, cx - sw as f32 / 2.0, base_y - sh as f32 * breathe);
+                let pp = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+                pm.draw_pixmap(0, 0, sprite.as_ref().as_ref(), &pp, tr, None);
             }
         }
     }
@@ -549,74 +660,115 @@ impl Renderer {
         let oy = (center.1 - bh / 2.0).floor() as i32 - pad;
         let mw = (bw.ceil() as i32 + pad * 2).max(1) as usize;
         let mh = (bh.ceil() as i32 + pad * 2).max(1) as usize;
-        let mut cover = vec![0f32; mw * mh];
-        let mut fillbuf = vec![[0f32; 4]; mw * mh];
-        let mut idx = 0usize;
-        for (li, line) in lines.iter().enumerate() {
-            let mut x = (bw - widths[li]) / 2.0 + pad as f32;
-            let baseline = pad as f32 + li as f32 * line_h + sf.ascent() + (line_h - size) / 2.0;
-            for c in line.chars() {
-                let gid = font.glyph_id(c);
-                let col = fill(idx);
-                let ca = match reveal {
-                    Some((n, frac)) if idx >= n => if idx == n { 0.35 + 0.65 * frac } else { 0.35 },
-                    _ => 1.0,
-                };
-                let g = gid.with_scale_and_position(PxScale::from(size), ab_glyph::point(x, baseline));
-                if let Some(og) = font.outline_glyph(g) {
-                    let b = og.px_bounds();
-                    og.draw(|gx, gy, v| {
-                        let px = gx as i32 + b.min.x as i32;
-                        let py = gy as i32 + b.min.y as i32;
-                        if px >= 0 && py >= 0 && (px as usize) < mw && (py as usize) < mh {
-                            let k = py as usize * mw + px as usize;
-                            cover[k] = (cover[k] + v).min(1.0);
-                            let f = &mut fillbuf[k];
-                            let a = v * ca;
-                            f[0] = f[0] * (1.0 - a) + col.0 as f32 / 255.0 * a;
-                            f[1] = f[1] * (1.0 - a) + col.1 as f32 / 255.0 * a;
-                            f[2] = f[2] * (1.0 - a) + col.2 as f32 / 255.0 * a;
-                            f[3] = f[3] * (1.0 - a) + a;
-                        }
-                    });
-                }
-                x += sf.h_advance(gid);
-                idx += 1;
+        // rasterizing + outline dilation is the costly part: cache it per text/style
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            lines.hash(&mut hs);
+            size.to_bits().hash(&mut hs);
+            outline_w.to_bits().hash(&mut hs);
+            line_h.to_bits().hash(&mut hs);
+            (font as *const FontVec as usize).hash(&mut hs);
+            let n: usize = lines.iter().map(|l| l.chars().count()).sum();
+            for i in 0..n {
+                let c = fill(i);
+                (c.0, c.1, c.2, c.3).hash(&mut hs);
             }
-        }
-        // dilate coverage for outline (disc kernel)
-        let r = outline_w.max(0.0);
-        let ri = r.ceil() as i32;
-        let mut offsets = vec![];
-        for dy in -ri..=ri {
-            for dx in -ri..=ri {
-                let d = ((dx * dx + dy * dy) as f32).sqrt();
-                if d <= r + 0.5 {
-                    offsets.push((dx, dy, (r + 0.5 - d).clamp(0.0, 1.0)));
-                }
+            if let Some((rn, frac)) = reveal {
+                rn.hash(&mut hs);
+                ((frac * 16.0) as u8).hash(&mut hs);
             }
-        }
-        let mut outl = vec![0f32; mw * mh];
-        if ri > 0 {
-            for y in 0..mh as i32 {
-                for x in 0..mw as i32 {
-                    let mut m = 0f32;
-                    for &(dx, dy, wgt) in &offsets {
-                        let (sx, sy) = (x + dx, y + dy);
-                        if sx >= 0 && sy >= 0 && (sx as usize) < mw && (sy as usize) < mh {
-                            let v = cover[sy as usize * mw + sx as usize] * wgt;
-                            if v > m {
-                                m = v;
-                                if m >= 1.0 {
-                                    break;
+            hs.finish()
+        };
+        let cached = self.text_cache.lock().unwrap().get(key);
+        let patch = match cached {
+            Some(p) if p.mw == mw && p.mh == mh => p,
+            _ => {
+                let mut cover = vec![0f32; mw * mh];
+                let mut fillbuf = vec![[0f32; 4]; mw * mh];
+                let mut idx = 0usize;
+                for (li, line) in lines.iter().enumerate() {
+                    let mut x = (bw - widths[li]) / 2.0 + pad as f32;
+                    let baseline = pad as f32 + li as f32 * line_h + sf.ascent() + (line_h - size) / 2.0;
+                    for c in line.chars() {
+                        let gid = font.glyph_id(c);
+                        let col = fill(idx);
+                        let ca = match reveal {
+                            Some((n, frac)) if idx >= n => if idx == n { 0.35 + 0.65 * frac } else { 0.35 },
+                            _ => 1.0,
+                        };
+                        let g = gid.with_scale_and_position(PxScale::from(size), ab_glyph::point(x, baseline));
+                        if let Some(og) = font.outline_glyph(g) {
+                            let b = og.px_bounds();
+                            og.draw(|gx, gy, v| {
+                                let px = gx as i32 + b.min.x as i32;
+                                let py = gy as i32 + b.min.y as i32;
+                                if px >= 0 && py >= 0 && (px as usize) < mw && (py as usize) < mh {
+                                    let k = py as usize * mw + px as usize;
+                                    cover[k] = (cover[k] + v).min(1.0);
+                                    let f = &mut fillbuf[k];
+                                    let a = v * ca;
+                                    f[0] = f[0] * (1.0 - a) + col.0 as f32 / 255.0 * a;
+                                    f[1] = f[1] * (1.0 - a) + col.1 as f32 / 255.0 * a;
+                                    f[2] = f[2] * (1.0 - a) + col.2 as f32 / 255.0 * a;
+                                    f[3] = f[3] * (1.0 - a) + a;
                                 }
-                            }
+                            });
+                        }
+                        x += sf.h_advance(gid);
+                        idx += 1;
+                    }
+                }
+                // dilate coverage for outline (disc kernel)
+                let r = outline_w.max(0.0);
+                let ri = r.ceil() as i32;
+                let mut offsets = vec![];
+                for dy in -ri..=ri {
+                    for dx in -ri..=ri {
+                        let d = ((dx * dx + dy * dy) as f32).sqrt();
+                        if d <= r + 0.5 {
+                            offsets.push((dx, dy, (r + 0.5 - d).clamp(0.0, 1.0)));
                         }
                     }
-                    outl[y as usize * mw + x as usize] = m;
                 }
+                let mut outl = vec![0f32; mw * mh];
+                if ri > 0 {
+                    for y in 0..mh as i32 {
+                        for x in 0..mw as i32 {
+                            let mut m = 0f32;
+                            for &(dx, dy, wgt) in &offsets {
+                                let (sx, sy) = (x + dx, y + dy);
+                                if sx >= 0 && sy >= 0 && (sx as usize) < mw && (sy as usize) < mh {
+                                    let v = cover[sy as usize * mw + sx as usize] * wgt;
+                                    if v > m {
+                                        m = v;
+                                        if m >= 1.0 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            outl[y as usize * mw + x as usize] = m;
+                        }
+                    }
+                }
+
+                let fill8: Vec<[u8; 4]> = fillbuf
+                    .iter()
+                    .map(|f| {
+                        if f[3] > 0.0 {
+                            [(f[0] / f[3] * 255.0).round() as u8, (f[1] / f[3] * 255.0).round() as u8, (f[2] / f[3] * 255.0).round() as u8, (f[3] * 255.0).round() as u8]
+                        } else {
+                            [0; 4]
+                        }
+                    })
+                    .collect();
+                let outl8: Vec<u8> = outl.iter().map(|v| (v * 255.0).round() as u8).collect();
+                let p = Arc::new(TextPatch { mw, mh, fill: fill8, outl: outl8 });
+                self.text_cache.lock().unwrap().put(key, p.clone());
+                p
             }
-        }
+        };
         // composite (premultiplied)
         let (pw, ph) = (pm.width() as i32, pm.height() as i32);
         let data = pm.data_mut();
@@ -632,14 +784,14 @@ impl Renderer {
                     continue;
                 }
                 let k = y * mw + x;
-                let f = fillbuf[k];
-                let oa = outl[k] * oc[3] * alpha;
-                let fa = f[3] * alpha;
+                let f = patch.fill[k];
+                let oa = patch.outl[k] as f32 / 255.0 * oc[3] * alpha;
+                let fa = f[3] as f32 / 255.0 * alpha;
                 if oa <= 0.0 && fa <= 0.0 {
                     continue;
                 }
                 // fill over outline
-                let fr = if f[3] > 0.0 { [f[0] / f[3], f[1] / f[3], f[2] / f[3]] } else { [0.0; 3] };
+                let fr = [f[0] as f32 / 255.0, f[1] as f32 / 255.0, f[2] as f32 / 255.0];
                 let a = fa + oa * (1.0 - fa);
                 let mut c = [0f32; 3];
                 for j in 0..3 {
@@ -654,7 +806,8 @@ impl Renderer {
         }
     }
 
-    fn draw_subtitle(&self, pm: &mut Pixmap, ctx: &FrameContext, it: &Item, line: &Line, t: f64) {
+    /// `exit` 0..1 = progress of the exit animation (0 while the line is spoken).
+    fn draw_subtitle(&self, pm: &mut Pixmap, ctx: &FrameContext, it: &Item, line: &Line, t: f64, exit: f32) {
         let p = ctx.project;
         let st = &p.settings.subtitle;
         let (w, h) = (pm.width() as f32, pm.height() as f32);
@@ -670,8 +823,11 @@ impl Renderer {
         let box_w = (w * 0.52).max(w - 2.0 * h * 0.42 * 1.1);
         let box_w = box_w.min(w * 0.9);
         let since = (t - it.start) as f32;
-        let a = (since / 0.12).min(1.0);
-        let y0 = h - box_h - h * st.bottom.clamp(0.0, 0.8) + (1.0 - a) * h * 0.01;
+        let enter = (since / 0.12).min(1.0);
+        let out = exit.clamp(0.0, 1.0);
+        // ease-in for the exit, ease-out for the entrance
+        let a = enter * (1.0 - out * out);
+        let y0 = h - box_h - h * st.bottom.clamp(0.0, 0.8) + (1.0 - enter) * h * 0.01 + out * out * h * 0.012;
         let accent = ch.map(|c| c.outline).unwrap_or(Rgba::BLACK);
         let (bx, bwid) = if st.box_style == "band" { (0.0, w) } else { ((w - box_w) / 2.0, box_w) };
         if st.box_style != "none" {
@@ -724,7 +880,7 @@ impl Renderer {
                 }
             }
         }
-        let reveal = if st.karaoke {
+        let reveal = if st.karaoke && exit <= 0.0 {
             ctx.voices.get(&it.id).map(|v| {
                 let d = v.clip.duration().max(0.01);
                 let prog = ((t - it.start) / d).clamp(0.0, 1.0) as f32;
@@ -1090,6 +1246,53 @@ pub fn to_rgba(pm: &Pixmap) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_fades_out_after_line() {
+        let r = Renderer::new();
+        if r.fonts.main.is_none() {
+            return;
+        }
+        let mut p = Project::new("t");
+        p.characters.iter_mut().for_each(|c| c.side = Side::Hidden);
+        p.settings.background = Background::Color { color: Rgba::BLACK };
+        p.items.push(Item::new(
+            layers::LINE,
+            0.0,
+            1.0,
+            ItemKind::Line(Line { character: "reimu".into(), text: "テスト".into(), reading: None, expression: Expression::Normal, speed: None, pitch: None, volume: None, emphasis: vec![] }),
+        ));
+        let v = HashMap::new();
+        let ctx = FrameContext { project: &p, voices: &v };
+        let lit = |t: f64| r.render(&ctx, t, 320, 180).pixels().iter().filter(|px| px.red() > 128).count();
+        let during = lit(0.5);
+        let early_exit = lit(1.0 + SUBTITLE_EXIT * 0.3);
+        let late_exit = lit(1.0 + SUBTITLE_EXIT * 0.9);
+        let after = lit(1.0 + SUBTITLE_EXIT + 0.05);
+        assert!(during > 50, "{during}");
+        assert!(early_exit > 0 && early_exit <= during, "{early_exit}");
+        assert!(late_exit < early_exit, "{late_exit} {early_exit}");
+        assert_eq!(after, 0);
+    }
+
+    #[test]
+    fn text_cache_reuses_patches() {
+        let r = Renderer::new();
+        if r.fonts.main.is_none() {
+            return;
+        }
+        let mut pm = Pixmap::new(200, 80).unwrap();
+        let t0 = std::time::Instant::now();
+        r.draw_text_block(&mut pm, &["キャッシュ".into()], (100.0, 40.0), 30.0, &|_| Rgba::WHITE, Rgba::BLACK, 6.0, 1.0, None);
+        let first = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        for _ in 0..10 {
+            r.draw_text_block(&mut pm, &["キャッシュ".into()], (100.0, 40.0), 30.0, &|_| Rgba::WHITE, Rgba::BLACK, 6.0, 1.0, None);
+        }
+        let ten_cached = t1.elapsed();
+        assert_eq!(r.text_cache.lock().unwrap().map.len(), 1);
+        assert!(ten_cached < first * 10, "{first:?} {ten_cached:?}");
+    }
 
     #[test]
     fn wrap_respects_kinsoku() {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -67,11 +67,25 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
 
 /// Encoders that the bundled ffmpeg supports *and* that actually work on this machine.
 pub fn available_encoders() -> Vec<String> {
+    // probing hardware encoders spawns FFmpeg several times: do it once per run
+    use once_cell::sync::Lazy;
+    static CACHE: Lazy<std::sync::Mutex<Option<Vec<String>>>> = Lazy::new(|| std::sync::Mutex::new(None));
+    if let Some(v) = CACHE.lock().unwrap().as_ref() {
+        return v.clone();
+    }
+    let v = probe_encoders();
+    if !v.is_empty() {
+        *CACHE.lock().unwrap() = Some(v.clone());
+    }
+    v
+}
+
+fn probe_encoders() -> Vec<String> {
     let Some(ff) = find_ffmpeg() else {
         return if cfg!(target_os = "android") { vec!["mediacodec_h264".into()] } else { vec![] };
     };
     let wanted = ["libx264", "libx265", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf", "libsvtav1", "prores_ks"];
-    let out = Command::new(&ff).args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).output();
+    let out = crate::quiet_command(&ff).args(["-hide_banner", "-encoders"]).stdin(Stdio::null()).output();
     let Ok(out) = out else { return vec![] };
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     wanted
@@ -82,7 +96,7 @@ pub fn available_encoders() -> Vec<String> {
                 return true;
             }
             // probe hardware encoder with a tiny encode
-            Command::new(&ff)
+            crate::quiet_command(&ff)
                 .args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.1", "-c:v", e, "-f", "null", "-"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -231,7 +245,7 @@ pub fn export(
     args.extend(["-movflags", "+faststart", "-shortest"].map(String::from));
     args.push(opt.path.clone());
 
-    let mut child = Command::new(&ff)
+    let mut child = crate::quiet_command(&ff)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
