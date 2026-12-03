@@ -1,0 +1,118 @@
+name: android
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_VERSION: "1.1.1"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: core }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "9.6.0" }
+
+      - name: Build Rust core for Android
+        working-directory: core
+        run: |
+          echo "rust start" >> ../steps.log
+          cargo install cargo-ndk --locked 2>&1 | tail -2
+          cargo ndk -t arm64-v8a -t x86_64 --platform 26 -o ../app/androidApp/src/main/jniLibs build --release -p yukkuri-core 2>&1 | tee ../rust-android.log; test ${PIPESTATUS[0]} -eq 0
+          ls -laR ../app/androidApp/src/main/jniLibs
+          echo "rust ok" >> ../steps.log
+
+      - name: Build APK
+        working-directory: app
+        run: |
+          echo "gradle start" >> ../steps.log
+          gradle :androidApp:assembleRelease -Pyk.version=${{ env.APP_VERSION }} -Pyk.versionCode=${{ github.run_number }} --stacktrace 2>&1 | tee ../gradle-android.log; test ${PIPESTATUS[0]} -eq 0
+          cp androidApp/build/outputs/apk/release/*.apk ../YukkuriStudio-${{ env.APP_VERSION }}.apk
+          echo "gradle ok" >> ../steps.log
+
+      - name: Verify APK contents
+        run: |
+          unzip -l YukkuriStudio-*.apk | grep -E "libyukkuri_core.so|libjnidispatch.so|fonts/" | tee apk-contents.txt
+          grep -q "arm64-v8a/libyukkuri_core.so" apk-contents.txt
+          grep -q "libjnidispatch.so" apk-contents.txt
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash .github/scripts/android-smoke.sh
+
+      - name: Upload emulator screenshots (draft)
+        if: always()
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-logs-android-screens-${{ github.run_number }}
+          name: Android emulator ${{ github.run_number }}
+          draft: true
+          target_commitish: ${{ github.sha }}
+          files: |
+            android-smoke/*.png
+            android-smoke/*.txt
+
+      - uses: actions/upload-artifact@v4
+        with: { name: YukkuriStudio-android, path: "YukkuriStudio-*.apk" }
+
+      - name: Read release version
+        id: rel
+        shell: bash
+        run: echo "version=$(cat RELEASE_VERSION 2>/dev/null | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release (RELEASE_VERSION)
+        if: steps.rel.outputs.version != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.rel.outputs.version }}
+          name: Yukkuri Studio ${{ steps.rel.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body_path: RELEASE_NOTES.md
+          files: |
+            YukkuriStudio-*.apk
+
+      - name: Upload logs (failure)
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-logs-android-${{ github.run_number }}
+          name: Android CI logs ${{ github.run_number }}
+          draft: true
+          target_commitish: ${{ github.sha }}
+          files: "*.log"

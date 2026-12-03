@@ -1,0 +1,6 @@
+bin/
+obj/
+stub/bin/
+stub/obj/
+bridge/bin/
+bridge/obj/
