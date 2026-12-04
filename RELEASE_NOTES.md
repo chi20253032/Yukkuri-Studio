@@ -1,3 +1,9 @@
+## Yukkuri Studio 1.1.4
+
+### 1.1.4 の変更
+- 1.1.3 の修正をすべて含む最新ビルド（100万回のランダム操作テストでエラー 0 件を確認）
+- ランダム操作テストを CI に追加（毎回 10 万回）
+
 ## Yukkuri Studio 1.1.3
 
 ### 1.1.3 の変更（ランダム操作テストで見つけた不具合の修正）
@@ -30,9 +36,9 @@
 
 | ファイル | 対象 |
 |---|---|
-| `YukkuriStudio-Setup-1.1.3.exe` | Windows インストーラー（推奨） |
-| `YukkuriStudio-1.1.3.msi` | Windows MSI |
-| `YukkuriStudio-1.1.3.apk` | Android 8.0 以上 |
+| `YukkuriStudio-Setup-1.1.4.exe` | Windows インストーラー（推奨） |
+| `YukkuriStudio-1.1.4.msi` | Windows MSI |
+| `YukkuriStudio-1.1.4.apk` | Android 8.0 以上 |
 
 ### 新機能
 - **動画クリップ**：タイムラインに動画を配置（トリミング・速度・音量・位置/大きさ・ワイプ・フェード）。YKScript の `@video`
