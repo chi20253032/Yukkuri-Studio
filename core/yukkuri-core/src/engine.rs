@@ -609,6 +609,8 @@ impl Engine {
                 }
                 self.checkpoint();
                 self.project.characters.retain(|c| c.id != id);
+                // its show/hide markers would point at nothing
+                self.project.items.retain(|i| !matches!(&i.kind, ItemKind::Visibility { character, .. } if *character == id));
                 Ok(self.state())
             }
             "undo" => {
@@ -1021,6 +1023,16 @@ mod tests {
         assert_eq!(std::fs::read(bc.join("Plugin_YukkuriStudio.dll")).unwrap(), b"NEW");
         assert!(bc.join("Plugin_Other.dll").exists());
         assert!(!bc.join("Plugin").join("Plugin_YukkuriStudio_v0.9.dll").exists());
+    }
+
+    #[test]
+    fn deleting_character_removes_its_visibility_markers() {
+        let mut e = engine();
+        e.handle(&json!({"cmd":"update_character","character": Character { id: "c0".into(), name: "X".into(), ..Character::preset_a() }})).unwrap();
+        e.handle(&json!({"cmd":"add_item","item": {"id":"","layer":4,"start":1.0,"duration":0.1,"anim_in":"none","anim_out":"none","kind":{"type":"visibility","character":"c0","visible":false}}})).unwrap();
+        e.handle(&json!({"cmd":"delete_character","id":"c0"})).unwrap();
+        assert!(!e.project.items.iter().any(|i| matches!(i.kind, ItemKind::Visibility { .. })));
+        assert!(script::parse(&script::to_script(&e.project)).is_ok());
     }
 
     #[test]

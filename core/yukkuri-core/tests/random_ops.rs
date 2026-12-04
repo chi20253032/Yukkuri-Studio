@@ -206,6 +206,9 @@ fn run(seed: u64, ops: usize) {
             }
         };
         check(&e, seed, i, &last);
+        if i > 0 && i % 25_000 == 0 {
+            eprintln!("  seed {seed}: {i} ops ok");
+        }
         // periodic heavier invariants
         if i % 997 == 0 {
             // YKScript round trip keeps the dialogue

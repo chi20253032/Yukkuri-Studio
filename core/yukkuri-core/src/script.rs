@@ -556,7 +556,12 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
                 "@video {} duration={} x={} y={} scale={} trim={} speed={} volume={}{}\n",
                 q(path), num(it.duration), num(*x as f64), num(*y as f64), num(*scale as f64), num(*trim), num(*speed as f64), num(*volume as f64), anims(it, Anim::Fade, Anim::Fade)
             )),
-            ItemKind::Visibility { character, visible } => s.push_str(&format!("@{} {}\n", if *visible { "show" } else { "hide" }, character)),
+            ItemKind::Visibility { character, visible } => {
+                // skip markers whose character no longer exists (they would make the script invalid)
+                if p.character(character).is_some() {
+                    s.push_str(&format!("@{} {}\n", if *visible { "show" } else { "hide" }, character));
+                }
+            }
         }
     }
     (s, map)
