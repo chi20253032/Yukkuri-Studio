@@ -13,7 +13,7 @@ YKScript は Yukkuri Studio の動画を記述する行指向の言語です。A
 
 | コマンド | 説明 | パラメータ |
 |---|---|---|
-| `@project` | 動画全体の設定 | `title="…"` `width=1920` `height=1080` `fps=60` `gap=0.25`(行間秒) `lufs=-14` `ducking=0.6` `karaoke=false`(true で読み上げに合わせて文字を表示) `subtitle=standard\|yukkuri\|band\|news\|minimal`(字幕デザイン) `ruby=true`(読み仮名表示) `font="フォントファイル"` |
+| `@project` | 動画全体の設定 | `title="…"` `width=1920` `height=1080` `fps=60` `gap=0.25`(行間秒) `lufs=-14` `ducking=0.6` `karaoke=false`(true で読み上げに合わせて文字を表示) `subtitle=standard\|yukkuri\|band\|news\|minimal`(字幕デザイン) `ruby=true`(読み仮名表示) `names=false`(字幕のキャラクター名を非表示) `font="フォントファイル"` |
 | `@character` | キャラクター定義（最初の定義で既定キャラは消えます） | `id=reimu`(英数字) `name="霊夢"` `engine=bouyomi\|voicevox\|builtin` `voice=f1`(棒読みちゃん: f1 f2 m1 m2 r1 imd1 dvd jgr / VOICEVOX: 話者ID) `speed=100`(50-300) `pitch=100`(50-200) `volume=100` `side=left\|right\|center\|hidden` `color=#ffffff`(字幕色) `outline=#c81428`(字幕縁色) `hair=#…` `accent=#…` `skin=#…` `images="フォルダ"` `scale=0.42` |
 | `@bg` | 背景 | `color=#102030` / `gradient=#上,#下` / `image="path"` |
 | `@bgm "path"` | BGM（次の @bgm まで、ループ、会話中は自動で音量を下げます） | `volume=0.3` |

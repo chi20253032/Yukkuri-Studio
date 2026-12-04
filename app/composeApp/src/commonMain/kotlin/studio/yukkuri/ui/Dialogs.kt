@@ -356,7 +356,7 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
                 LabeledSlider("BGM 自動ダッキング", s.ducking.toFloat(), 0f..1f, { (it * 100).toInt().toString() + "%" }) { s = s.copy(ducking = it.toDouble()) }
                 Section("字幕")
                 EnumDropdown("デザイン", "", SubtitleStyle.presets.map { it.first }, { id -> SubtitleStyle.presets.firstOrNull { it.first == id }?.second ?: "プリセットを選ぶ" }, { id ->
-                    s = s.copy(subtitle = SubtitleStyle.preset(id).copy(karaoke = s.subtitle.karaoke, font = s.subtitle.font, ruby = s.subtitle.ruby))
+                    s = s.copy(subtitle = SubtitleStyle.preset(id).copy(karaoke = s.subtitle.karaoke, font = s.subtitle.font, ruby = s.subtitle.ruby, showName = s.subtitle.showName))
                 })
                 EnumDropdown("字幕の背景", s.subtitle.boxStyle, listOf("rounded", "band", "none"), { mapOf("rounded" to "角丸ボックス", "band" to "帯", "none" to "なし")[it] ?: it }, { s = s.copy(subtitle = s.subtitle.copy(boxStyle = it)) })
                 LabeledSlider("縁取りの太さ", s.subtitle.outlineWidth * 1000, 0f..15f, { (it.toInt()).toString() }) { s = s.copy(subtitle = s.subtitle.copy(outlineWidth = it / 1000)) }
@@ -365,6 +365,9 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
                 LabeledSlider("影", s.subtitle.shadow * 1000, 0f..10f, { if (it < 0.5f) "なし" else it.toInt().toString() }) { s = s.copy(subtitle = s.subtitle.copy(shadow = it / 1000)) }
                 LabeledSlider("行間", s.subtitle.lineSpacing, 1f..2f, { ((it * 100).toInt() / 100.0).toString() }) { s = s.copy(subtitle = s.subtitle.copy(lineSpacing = it)) }
                 LabeledSlider("下からの位置", s.subtitle.bottom * 100, 0f..40f, { it.toInt().toString() + "%" }) { s = s.copy(subtitle = s.subtitle.copy(bottom = it / 100)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(s.subtitle.showName, { s = s.copy(subtitle = s.subtitle.copy(showName = it)) }); Spacer(Modifier.width(8.dp)); Text("キャラクター名（霊夢・魔理沙など）を表示")
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(s.subtitle.ruby, { s = s.copy(subtitle = s.subtitle.copy(ruby = it)) }); Spacer(Modifier.width(8.dp)); Text("{漢字|よみ} の読みをルビ表示")
                 }

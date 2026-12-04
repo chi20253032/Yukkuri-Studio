@@ -1,3 +1,11 @@
+## Yukkuri Studio 1.1.2
+
+### 1.1.2 の変更
+- 字幕のキャラクター名（霊夢・魔理沙など）を非表示にできるように（動画設定 → 字幕、YKScript の `names=false`）
+- 修正: AI の台本や YKScript エディタを適用すると、字幕デザイン・ラウドネス・行間の設定と AI の会話履歴が消えていた
+- 修正: 音声合成後の自動調整で、動画クリップや効果音の長さが変わってしまっていた
+- 修正: SRT 字幕に改行指定 `\n` がそのまま出力されていた
+
 ## Yukkuri Studio 1.1.1
 
 ### 1.1.1 の変更
@@ -11,9 +19,9 @@
 
 | ファイル | 対象 |
 |---|---|
-| `YukkuriStudio-Setup-1.1.1.exe` | Windows インストーラー（推奨） |
-| `YukkuriStudio-1.1.1.msi` | Windows MSI |
-| `YukkuriStudio-1.1.1.apk` | Android 8.0 以上 |
+| `YukkuriStudio-Setup-1.1.2.exe` | Windows インストーラー（推奨） |
+| `YukkuriStudio-1.1.2.msi` | Windows MSI |
+| `YukkuriStudio-1.1.2.apk` | Android 8.0 以上 |
 
 ### 新機能
 - **動画クリップ**：タイムラインに動画を配置（トリミング・速度・音量・位置/大きさ・ワイプ・フェード）。YKScript の `@video`

@@ -161,7 +161,7 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                 let a = args(&tokenize(tail)?);
                 match cmd {
                     "project" => {
-                        a.check(&["title", "width", "height", "fps", "gap", "lufs", "ducking", "karaoke", "subtitle", "ruby", "font"])?;
+                        a.check(&["title", "width", "height", "fps", "gap", "lufs", "ducking", "karaoke", "subtitle", "ruby", "font", "names"])?;
                         if let Some(name) = a.kv.get("subtitle") {
                             let k = p.settings.subtitle.karaoke;
                             p.settings.subtitle = SubtitleStyle::preset(name);
@@ -172,6 +172,10 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         }
                         if let Some(f) = a.kv.get("font") {
                             p.settings.subtitle.font = Some(f.clone());
+                        }
+                        // after the preset, which resets the subtitle style
+                        if let Some(n) = a.kv.get("names") {
+                            p.settings.subtitle.show_name = !(n == "false" || n == "off" || n == "hide");
                         }
                         if let Some(t) = a.kv.get("title") {
                             p.name = t.clone();
@@ -441,6 +445,9 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
     let mut s = String::new();
     let d = VideoSettings::default();
     s.push_str(&format!("@project title={} width={} height={} fps={}", q(&p.name), p.settings.width, p.settings.height, p.settings.fps));
+    if !p.settings.subtitle.show_name {
+        s.push_str(" names=false");
+    }
     if (p.settings.line_gap - d.line_gap).abs() > 1e-6 {
         s.push_str(&format!(" gap={}", num(p.settings.line_gap)));
     }
@@ -605,6 +612,9 @@ pub fn relayout(p: &mut Project, durations: &HashMap<String, f64>) {
         if let Some((s, d)) = new_spans.get(&it.id) {
             it.start = *s;
             it.duration = *d;
+        } else if matches!(it.kind, ItemKind::Video { .. } | ItemKind::Visibility { .. } | ItemKind::Se { .. }) {
+            // media with an intrinsic length: move, never stretch
+            it.start = map(it.start);
         } else {
             let s = map(it.start);
             let e = map(it.end());
@@ -650,6 +660,24 @@ reimu: よろしくね
         // wait creates a pause before the second scene
         let s2 = p.chapters()[1].0;
         assert!(s2 > p.lines()[1].end() + 0.5);
+    }
+
+    #[test]
+    fn names_option_survives_preset() {
+        let p = parse("@project names=false subtitle=yukkuri\n@character id=a name=\"A\"\na: x").unwrap();
+        assert!(!p.settings.subtitle.show_name);
+        assert_eq!(p.settings.subtitle.box_style, "none");
+        assert!(to_script(&p).contains("names=false"));
+    }
+
+    #[test]
+    fn relayout_keeps_video_length() {
+        let mut p = parse("@character id=a name=\"A\"\n@video \"x.mp4\" duration=4\na: one\na: two").unwrap();
+        let ids: Vec<String> = p.lines().iter().map(|i| i.id.clone()).collect();
+        let d: HashMap<String, f64> = ids.iter().map(|i| (i.clone(), 3.0)).collect();
+        relayout(&mut p, &d);
+        let v = p.items.iter().find(|i| matches!(i.kind, ItemKind::Video { .. })).unwrap();
+        assert!((v.duration - 4.0).abs() < 1e-9, "{}", v.duration);
     }
 
     #[test]

@@ -76,6 +76,7 @@ data class SubtitleStyle(
     val ruby: Boolean = false,
     val bottom: Float = 0.03f,
     val font: String? = null,
+    @SerialName("show_name") val showName: Boolean = true,
 ) {
     companion object {
         /** Mirrors SubtitleStyle::preset in Rust. */

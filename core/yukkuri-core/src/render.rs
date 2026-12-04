@@ -846,8 +846,8 @@ impl Renderer {
                 }
             }
         }
-        // speaker name tag
-        if let Some(c) = ch {
+        // speaker name tag (can be turned off)
+        if let Some(c) = ch.filter(|_| st.show_name) {
             let ns = size * 0.55;
             let tag_w = ns * (c.name.chars().count() as f32 + 1.2);
             let tx = if st.box_style == "band" { (w - box_w) / 2.0 } else { bx } + size * 0.5;

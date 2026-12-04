@@ -99,6 +99,8 @@ pub struct SubtitleStyle {
     pub bottom: f32,
     /// Optional font file (TTF/OTF/TTC) for subtitles.
     pub font: Option<String>,
+    /// Show the speaker's name tag above the subtitle.
+    pub show_name: bool,
 }
 
 impl Default for SubtitleStyle {
@@ -117,6 +119,7 @@ impl Default for SubtitleStyle {
             ruby: false,
             bottom: 0.03,
             font: None,
+            show_name: true,
         }
     }
 }

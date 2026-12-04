@@ -732,6 +732,27 @@ impl Engine {
                 let src = s("script").unwrap_or_default();
                 let mut p = script::parse(&src).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
                 p.id = self.project.id.clone();
+                // YKScript can't express every setting: keep what the script doesn't mention
+                let mentions = |k: &str| src.lines().any(|l| l.trim_start().starts_with("@project") && l.contains(&format!("{k}=")));
+                let old = &self.project.settings;
+                if !mentions("subtitle") {
+                    let karaoke = if mentions("karaoke") { p.settings.subtitle.karaoke } else { old.subtitle.karaoke };
+                    let ruby = if mentions("ruby") { p.settings.subtitle.ruby } else { old.subtitle.ruby };
+                    let font = if mentions("font") { p.settings.subtitle.font.clone() } else { old.subtitle.font.clone() };
+                    let names = if mentions("names") { p.settings.subtitle.show_name } else { old.subtitle.show_name };
+                    p.settings.subtitle = SubtitleStyle { karaoke, ruby, font, show_name: names, ..old.subtitle.clone() };
+                }
+                if !mentions("lufs") {
+                    p.settings.target_lufs = old.target_lufs;
+                }
+                if !mentions("ducking") {
+                    p.settings.ducking = old.ducking;
+                }
+                if !mentions("gap") {
+                    p.settings.line_gap = old.line_gap;
+                }
+                // the AI conversation belongs to the project, not to the script
+                p.ai_history = self.project.ai_history.clone();
                 // keep the user's character assets when ids match
                 for c in p.characters.iter_mut() {
                     if let Some(old) = self.project.character(&c.id) {
@@ -986,6 +1007,24 @@ mod tests {
         assert_eq!(std::fs::read(bc.join("Plugin_YukkuriStudio.dll")).unwrap(), b"NEW");
         assert!(bc.join("Plugin_Other.dll").exists());
         assert!(!bc.join("Plugin").join("Plugin_YukkuriStudio_v0.9.dll").exists());
+    }
+
+    #[test]
+    fn script_apply_keeps_unmentioned_settings() {
+        let mut e = engine();
+        e.project.settings.subtitle = SubtitleStyle::preset("yukkuri");
+        e.project.settings.subtitle.show_name = false;
+        e.project.settings.target_lufs = -16.0;
+        e.project.ai_history.push(crate::model::AiTurn { role: "user".into(), content: "hi".into() });
+        e.handle(&json!({"cmd":"script_apply","script":"@character id=a name=\"A\" engine=builtin\na: こんにちは"})).unwrap();
+        assert_eq!(e.project.settings.subtitle.box_style, "none");
+        assert!(!e.project.settings.subtitle.show_name);
+        assert_eq!(e.project.settings.target_lufs, -16.0);
+        assert_eq!(e.project.ai_history.len(), 1);
+        // explicit settings in the script win
+        e.handle(&json!({"cmd":"script_apply","script":"@project subtitle=band names=true\n@character id=a name=\"A\" engine=builtin\na: こんにちは"})).unwrap();
+        assert_eq!(e.project.settings.subtitle.box_style, "band");
+        assert!(e.project.settings.subtitle.show_name);
     }
 
     #[test]

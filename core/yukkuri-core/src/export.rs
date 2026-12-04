@@ -149,7 +149,7 @@ pub fn srt(project: &Project) -> String {
     for (i, it) in project.lines().iter().enumerate() {
         let l = it.as_line().unwrap();
         let name = project.character(&l.character).map(|c| c.name.clone()).unwrap_or_default();
-        s.push_str(&format!("{}\n{} --> {}\n{}: {}\n\n", i + 1, ts_srt(it.start), ts_srt(it.end()), name, kana::display_text(&l.text)));
+        s.push_str(&format!("{}\n{} --> {}\n{}: {}\n\n", i + 1, ts_srt(it.start), ts_srt(it.end()), name, kana::display_text(&l.text.replace("\\n", "\n"))));
     }
     s
 }
