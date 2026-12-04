@@ -205,6 +205,13 @@ impl Engine {
             .filter_map(|i| i.as_line().map(|l| (i.id.clone(), voice_key(&self.project, l), l.clone())))
             .filter(|(id, key, _)| self.voices.get(id).is_none_or(|c| &c.key != key))
             .collect();
+        // reuse audio by content: items get new ids on script apply / paste, the voice is the same
+        let by_key: HashMap<String, Voiced> = self.voices.values().map(|c| (c.key.clone(), c.voiced.clone())).collect();
+        let (reused, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(_, key, _)| by_key.contains_key(key));
+        for (id, key, _) in reused {
+            let v = by_key[&key].clone();
+            self.voices.insert(id, Cached { key, voiced: v });
+        }
         let cfg = self.config.engines.clone();
         let proj = self.project.clone();
         use rayon::prelude::*;
@@ -415,7 +422,8 @@ impl Engine {
             }
             "state" | "get_project" => Ok(self.state()),
             "set_project" => {
-                let p: Project = serde_json::from_value(cmd["project"].clone()).map_err(|e| e.to_string())?;
+                let mut p: Project = serde_json::from_value(cmd["project"].clone()).map_err(|e| e.to_string())?;
+                p.items.iter_mut().for_each(Item::sanitize);
                 self.checkpoint();
                 self.project = p;
                 Ok(self.state())
@@ -465,6 +473,7 @@ impl Engine {
             }
             "add_item" => {
                 let mut it: Item = serde_json::from_value(cmd["item"].clone()).map_err(|e| e.to_string())?;
+                it.sanitize();
                 if it.id.is_empty() {
                     it.id = uuid::Uuid::new_v4().to_string();
                 }
@@ -475,7 +484,11 @@ impl Engine {
                 Ok(self.state())
             }
             "update_item" => {
-                let it: Item = serde_json::from_value(cmd["item"].clone()).map_err(|e| e.to_string())?;
+                let mut it: Item = serde_json::from_value(cmd["item"].clone()).map_err(|e| e.to_string())?;
+                it.sanitize();
+                if self.project.item(&it.id).is_none() {
+                    return Err("アイテムが見つかりません".into());
+                }
                 self.checkpoint();
                 let slot = self.project.item_mut(&it.id).ok_or("アイテムが見つかりません")?;
                 *slot = it;
@@ -490,14 +503,15 @@ impl Engine {
                 self.checkpoint();
                 let it = self.project.item_mut(&id).ok_or("アイテムが見つかりません")?;
                 if let Some(t) = cmd["start"].as_f64() {
-                    it.start = t.max(0.0);
+                    it.start = t;
                 }
                 if let Some(d) = cmd["duration"].as_f64() {
-                    it.duration = d.max(0.05);
+                    it.duration = d;
                 }
                 if let Some(l) = cmd["layer"].as_u64() {
                     it.layer = l as u32;
                 }
+                it.sanitize();
                 self.project.sort_items();
                 Ok(self.state())
             }

@@ -393,10 +393,8 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
             if let Some(e) = a.kv.get("expr") {
                 expression = Expression::parse(e).ok_or(format!("不明な表情 {e}"))?;
             }
+            // an empty line is allowed (e.g. a silent beat); edge whitespace is insignificant
             let text = text.trim().to_string();
-            if text.is_empty() {
-                return Err("セリフが空です".into());
-            }
             let speed = a.u("speed")?;
             let dur = estimate_line_duration(&text, speed.unwrap_or(ch.voice.speed));
             let emphasis = a.kv.get("emphasis").map(|e| e.split('|').map(String::from).collect()).unwrap_or_default();

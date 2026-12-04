@@ -56,6 +56,8 @@ impl Drop for Stream {
 struct Decoder {
     stream: Option<Stream>,
     cache: VecDeque<(u64, Arc<Vec<u8>>)>,
+    /// the source could not be decoded at all: don't relaunch FFmpeg every frame
+    dead: bool,
 }
 
 /// Key: path + output size + timing parameters.
@@ -92,7 +94,7 @@ fn spawn(key: &Key, start_frame: u64) -> Option<Stream> {
 impl VideoCache {
     /// Frame of clip `path` at local time `local_t` (seconds since the clip started on the timeline).
     pub fn frame(&self, path: &str, trim: f64, speed: f32, local_t: f64, fps: f64, w: u32, h: u32) -> Option<Frame> {
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || !std::path::Path::new(path).is_file() {
             return None;
         }
         let key = Key { path: path.to_string(), w, h, fps_milli: (fps * 1000.0) as u64, trim_ms: (trim * 1000.0) as i64, speed_milli: (speed.max(0.05) * 1000.0) as u32 };
@@ -102,9 +104,12 @@ impl VideoCache {
             if m.len() > 16 {
                 m.clear();
             }
-            m.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(Decoder { stream: None, cache: VecDeque::new() }))).clone()
+            m.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(Decoder { stream: None, cache: VecDeque::new(), dead: false }))).clone()
         };
         let mut d = dec.lock().unwrap();
+        if d.dead {
+            return None;
+        }
         if let Some((_, f)) = d.cache.iter().find(|(i, _)| *i == idx) {
             return Some(Frame { w, h, rgba: f.clone() });
         }
@@ -139,6 +144,9 @@ impl VideoCache {
         }
         if let Some((_, f)) = d.cache.iter().find(|(i, _)| *i == idx) {
             return Some(Frame { w, h, rgba: f.clone() });
+        }
+        if d.cache.is_empty() && last.is_none() && idx == 0 {
+            d.dead = true; // not even the first frame decodes
         }
         // past the end: hold the last frame
         last.or_else(|| d.cache.back().map(|(_, f)| f.clone())).map(|rgba| Frame { w, h, rgba })

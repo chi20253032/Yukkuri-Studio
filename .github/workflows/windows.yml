@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "1.1.2"
+  APP_VERSION: "1.1.3"
 
 jobs:
   rust-tests:
@@ -46,6 +46,25 @@ jobs:
       - name: Report errors as annotations
         if: failure()
         run: grep -E "error|panicked|FAILED" rust-test.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done || true
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: core }
+      - name: Random operation test (100,000 operations)
+        working-directory: core
+        env:
+          YK_FUZZ_OPS: "100000"
+        run: cargo test --release --test random_ops -- --nocapture 2>&1 | tail -30
 
   windows:
     runs-on: windows-latest

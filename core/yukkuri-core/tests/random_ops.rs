@@ -1,0 +1,258 @@
+//! Randomized operation testing (fuzz-style) against the engine's command interface.
+//!
+//! Runs `YK_FUZZ_OPS` random commands (default 20 000) per seed and checks invariants after
+//! every step. Reproduce a failure with `YK_FUZZ_SEED=<seed> YK_FUZZ_OPS=<n>`.
+
+use serde_json::{json, Value};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use yukkuri_core::engine::Engine;
+use yukkuri_core::model::*;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        if n == 0 {
+            0
+        } else {
+            self.next() % n
+        }
+    }
+    fn f(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (self.next() as f64 / u64::MAX as f64) * (hi - lo)
+    }
+    fn chance(&mut self, p: f64) -> bool {
+        self.f(0.0, 1.0) < p
+    }
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> Option<&'a T> {
+        if v.is_empty() {
+            None
+        } else {
+            Some(&v[self.below(v.len() as u64) as usize])
+        }
+    }
+}
+
+const PIECES: &[&str] = &[
+    "ゆっくり", "霊夢", "魔理沙", "量子", "コンピュータ", "だぜ", "！", "？", "、", "。", "123", "3.14", "AI", "ABC", "x", " ", "　",
+    "{漢字|かんじ}", "{壊れ", "|", "}", "\\n", "😀", "ｶﾀｶﾅ", "ー", "っ", "〜", "%", "&", "\"", "'", "\\", "#", "@wait", ":", "：", "ん", "ゔ", "ぁぃぅ",
+    "とても長いセリフとても長いセリフとても長いセリフとても長いセリフ",
+];
+
+fn text(r: &mut Rng) -> String {
+    let n = 1 + r.below(6);
+    (0..n).map(|_| *r.pick(PIECES).unwrap()).collect()
+}
+
+fn ids(e: &Engine) -> Vec<String> {
+    e.project.items.iter().map(|i| i.id.clone()).collect()
+}
+
+fn line_ids(e: &Engine) -> Vec<String> {
+    e.project.items.iter().filter(|i| i.as_line().is_some()).map(|i| i.id.clone()).collect()
+}
+
+fn random_item(r: &mut Rng, e: &Engine) -> Value {
+    let chars: Vec<String> = e.project.characters.iter().map(|c| c.id.clone()).collect();
+    let t = r.f(0.0, 30.0);
+    let (layer, kind) = match r.below(7) {
+        0 => (layers::TELOP, json!({"type":"telop","text":text(r),"style":TelopStyle::default()})),
+        1 => (layers::IMAGE, json!({"type":"image","path":"/nonexistent/img.png","x":r.f(-0.5,1.5),"y":r.f(-0.5,1.5),"scale":r.f(0.0,2.0)})),
+        2 => (layers::SCENE, json!({"type":"scene","title":text(r),"transition":"slide_left"})),
+        3 => (layers::BGM, json!({"type":"bgm","path":"/nonexistent/bgm.mp3","volume":r.f(0.0,2.0)})),
+        4 => (layers::VIDEO, json!({"type":"video","path":"/nonexistent/v.mp4","x":0.5,"y":0.5,"scale":r.f(0.0,1.5),"trim":r.f(0.0,10.0),"speed":r.f(0.25,4.0),"volume":1.0})),
+        5 => (layers::SCENE, json!({"type":"visibility","character": r.pick(&chars).cloned().unwrap_or_default(),"visible": r.chance(0.5)})),
+        _ => (layers::BACKGROUND, json!({"type":"background","background":{"type":"color","color":[r.below(256),r.below(256),r.below(256),255]}})),
+    };
+    json!({"id":"","layer":layer,"start":t,"duration":r.f(0.05,8.0),"anim_in":"pop","anim_out":"fade","kind":kind})
+}
+
+/// One random command. Errors from the engine are fine (they must just not corrupt state).
+fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
+    let chars: Vec<String> = e.project.characters.iter().map(|c| c.id.clone()).collect();
+    let all = ids(e);
+    let lines = line_ids(e);
+    let exprs = ["normal", "happy", "angry", "sad", "surprised", "smug", "???"];
+    // keep projects at a realistic size (a long video has a few hundred items at most)
+    if all.len() > 80 {
+        let drop: Vec<String> = all.iter().filter(|_| r.chance(0.5)).cloned().collect();
+        let _ = e.handle(&json!({"cmd":"delete_items","ids":drop,"ripple":false}));
+        return "trim".into();
+    }
+    let roll = r.below(100);
+    let cmd = match roll {
+        0..=24 => json!({"cmd":"add_line","character": r.pick(&chars).cloned().unwrap_or("nobody".into()),"text":text(r),"expression":exprs[r.below(7) as usize],"synth":false,
+                         "after": if r.chance(0.3) { r.pick(&lines).cloned() } else { None }}),
+        25..=34 => {
+            let Some(id) = r.pick(&all).cloned() else { return "skip".into() };
+            let mut it = serde_json::to_value(e.project.item(&id).unwrap()).unwrap();
+            match r.below(5) {
+                0 => it["start"] = json!(r.f(-5.0, 60.0)),
+                1 => it["duration"] = json!(r.f(-1.0, 20.0)),
+                2 => it["layer"] = json!(r.below(10)),
+                3 => {
+                    if it["kind"]["type"] == "line" {
+                        it["kind"]["text"] = json!(text(r));
+                        it["kind"]["speed"] = json!(r.below(400));
+                    }
+                }
+                _ => it["anim_in"] = json!("shake"),
+            }
+            json!({"cmd":"update_item","item":it,"synth":false})
+        }
+        35..=41 => json!({"cmd":"move_item","id": r.pick(&all).cloned().unwrap_or_default(),"start":r.f(-10.0,60.0),"layer":r.below(9)}),
+        42..=49 => {
+            let n = 1 + r.below(3);
+            let v: Vec<String> = (0..n).filter_map(|_| r.pick(&all).cloned()).collect();
+            json!({"cmd":"delete_items","ids":v,"ripple":r.chance(0.7)})
+        }
+        50..=54 => json!({"cmd":"split_line","id": r.pick(&lines).cloned().unwrap_or_default(),"at": r.below(12)}),
+        55..=57 => json!({"cmd":"replace_text","from": *r.pick(&["ゆ","量子","！","x","{","\\n"]).unwrap(),"to": text(r)}),
+        58..=67 => json!({"cmd":"undo"}),
+        68..=72 => json!({"cmd":"redo"}),
+        73..=80 => json!({"cmd":"add_item","item": random_item(r, e)}),
+        81..=82 => {
+            let mut st = serde_json::to_value(&e.project.settings).unwrap();
+            st["line_gap"] = json!(r.f(0.0, 2.0));
+            st["fps"] = json!(*r.pick(&[24, 30, 60, 120]).unwrap());
+            st["subtitle"]["max_chars"] = json!(r.below(60));
+            st["subtitle"]["show_name"] = json!(r.chance(0.5));
+            json!({"cmd":"update_settings","settings":st,"name":text(r)})
+        }
+        83 => {
+            let mut c = serde_json::to_value(e.project.characters.first().cloned().unwrap_or_else(Character::preset_a)).unwrap();
+            c["voice"]["engine"] = json!("builtin");
+            c["voice"]["speed"] = json!(r.below(400));
+            c["side"] = json!(*r.pick(&["left","right","center","hidden"]).unwrap());
+            if r.chance(0.3) {
+                c["id"] = json!(format!("c{}", r.below(5)));
+            }
+            json!({"cmd":"update_character","character":c})
+        }
+        84 => json!({"cmd":"delete_character","id": r.pick(&chars).cloned().unwrap_or_default()}),
+        85..=87 => json!({"cmd":"script_apply","script": yukkuri_core::script::to_script(&e.project)}),
+        88 => json!({"cmd":"script_check","script": text(r)}),
+        89 => json!({"cmd":"relink","from":"/nonexistent/img.png","to":"/nonexistent/other.png"}),
+        90 => json!({"cmd":"missing_files"}),
+        91 => json!({"cmd":"reading","text":text(r)}),
+        92 => json!({"cmd":"state"}),
+        93 => json!({"cmd":"script_get"}),
+        94 => json!({"cmd": *r.pick(&["nope","", "export_status","chapters","gpu_info"]).unwrap()}),
+        _ => {
+            // rare: real (built-in) synthesis + a tiny render
+            if r.chance(0.02) {
+                for c in e.project.characters.iter_mut() {
+                    c.voice.engine = VoiceEngineKind::Builtin;
+                }
+                let _ = e.handle(&json!({"cmd":"synth_all"}));
+                let _ = e.render_rgba(r.f(0.0, e.project.duration() + 1.0), 64, 36);
+                return "synth+render".into();
+            }
+            let _ = e.render_rgba(r.f(-1.0, e.project.duration() + 2.0), 32, 18);
+            return "render".into();
+        }
+    };
+    *history += 1;
+    let name = cmd["cmd"].as_str().unwrap_or("").to_string();
+    let _ = e.handle(&cmd);
+    name
+}
+
+fn check(e: &Engine, seed: u64, i: usize, last: &str) {
+    let ctx = |m: &str| format!("seed={seed} step={i} after `{last}`: {m}");
+    for it in &e.project.items {
+        assert!(it.start.is_finite() && it.start >= 0.0, "{}", ctx(&format!("bad start {}", it.start)));
+        assert!(it.duration.is_finite() && it.duration > 0.0, "{}", ctx(&format!("bad duration {}", it.duration)));
+        if let Some(l) = it.as_line() {
+            assert!(e.project.character(&l.character).is_some() || e.project.characters.is_empty(), "{}", ctx("line references a missing character"));
+        }
+    }
+    let d = e.project.duration();
+    assert!(d.is_finite() && d >= 0.0, "{}", ctx("bad project duration"));
+    // the saved form must load back identically
+    let s = serde_json::to_string(&e.project).expect("serialize");
+    let back: Project = serde_json::from_str(&s).unwrap_or_else(|err| panic!("{}", ctx(&format!("reload failed: {err}"))));
+    assert_eq!(back, e.project, "{}", ctx("JSON round trip changed the project"));
+}
+
+fn run(seed: u64, ops: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(dir.path().to_path_buf());
+    e.config.engines.bouyomi_addr = "127.0.0.1:1".into();
+    e.config.engines.bouyomi_autostart = false;
+    e.config.engines.fallback_builtin = true;
+    let mut r = Rng(seed.max(1) * 0x9E37_79B9_7F4A_7C15);
+    let mut hist = 0;
+    let mut prof: std::collections::HashMap<String, (u32, f64)> = Default::default();
+    for i in 0..ops {
+        let t0 = std::time::Instant::now();
+        let res = catch_unwind(AssertUnwindSafe(|| step(&mut r, &mut e, &mut hist)));
+        let dt = t0.elapsed().as_secs_f64();
+        if let Ok(n) = &res {
+            let ent = prof.entry(n.clone()).or_default();
+            ent.0 += 1;
+            ent.1 += dt;
+        }
+        let last = match res {
+            Ok(n) => n,
+            Err(p) => {
+                let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                panic!("seed={seed} step={i}: engine panicked: {msg}")
+            }
+        };
+        check(&e, seed, i, &last);
+        // periodic heavier invariants
+        if i % 997 == 0 {
+            // YKScript round trip keeps the dialogue
+            let script = yukkuri_core::script::to_script(&e.project);
+            match yukkuri_core::script::parse(&script) {
+                Ok(p2) => {
+                    let a: Vec<String> = e.project.lines().iter().map(|l| l.as_line().unwrap().text.replace('\n', " ").trim().to_string()).collect();
+                    let b: Vec<String> = p2.lines().iter().map(|l| l.as_line().unwrap().text.clone()).collect();
+                    assert_eq!(a, b, "seed={seed} step={i}: YKScript round trip lost lines\n{script}");
+                }
+                Err(errs) => panic!("seed={seed} step={i}: to_script produced invalid YKScript: {errs:?}\n{script}"),
+            }
+            // undo everything, then redo everything: same project
+            let before = e.project.clone();
+            let mut n = 0;
+            while e.handle(&json!({"cmd":"state"})).unwrap()["can_undo"] == true && n < 600 {
+                e.handle(&json!({"cmd":"undo"})).unwrap();
+                n += 1;
+            }
+            for _ in 0..n {
+                e.handle(&json!({"cmd":"redo"})).unwrap();
+            }
+            assert_eq!(e.project, before, "seed={seed} step={i}: undo/redo of {n} steps did not restore the project");
+        }
+    }
+    if std::env::var("YK_FUZZ_PROFILE").is_ok() {
+        let mut v: Vec<_> = prof.into_iter().collect();
+        v.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        for (k, (n, t)) in v.iter().take(8) {
+            eprintln!("  {k:<16} {n:>6} calls {t:>8.2}s  {:.2} ms/call", t * 1000.0 / *n as f64);
+        }
+    }
+}
+
+#[test]
+fn random_operations() {
+    let ops: usize = std::env::var("YK_FUZZ_OPS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
+    let seeds: Vec<u64> = match std::env::var("YK_FUZZ_SEED") {
+        Ok(s) => vec![s.parse().unwrap()],
+        Err(_) => (1..=8).collect(),
+    };
+    let per = (ops / seeds.len()).max(1);
+    let t = std::time::Instant::now();
+    std::thread::scope(|sc| {
+        for &seed in &seeds {
+            sc.spawn(move || run(seed, per));
+        }
+    });
+    eprintln!("random_operations: {} ops over {} seeds in {:.1}s", per * seeds.len(), seeds.len(), t.elapsed().as_secs_f64());
+}

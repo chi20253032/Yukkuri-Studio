@@ -65,6 +65,7 @@ const NO_END: &str = "（「『【〈《〔(";
 
 /// Wrap text into lines with Japanese line-breaking rules.
 pub fn wrap_text(text: &str, max: usize) -> Vec<String> {
+    let max = max.max(1);
     let mut lines = vec![];
     for para in text.split('\n') {
         let chars: Vec<char> = para.chars().collect();

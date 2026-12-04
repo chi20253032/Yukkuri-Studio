@@ -1,3 +1,13 @@
+## Yukkuri Studio 1.1.3
+
+### 1.1.3 の変更（ランダム操作テストで見つけた不具合の修正）
+- 保存・読み込みで時刻の値がわずかにずれることがあった
+- 開始時刻・長さに不正な値（負の値など）が入ることがあった
+- 字幕の「1行の最大文字数」を 0 にするとクラッシュした
+- 空白だけのセリフがあると YKScript 変換が壊れ、AI 編集が使えなくなった
+- AI の台本適用時に全セリフの音声を作り直していた（約6倍高速化）
+- 見つからない動画ファイルがあると毎フレーム FFmpeg を起動していた
+
 ## Yukkuri Studio 1.1.2
 
 ### 1.1.2 の変更
@@ -19,9 +29,9 @@
 
 | ファイル | 対象 |
 |---|---|
-| `YukkuriStudio-Setup-1.1.2.exe` | Windows インストーラー（推奨） |
-| `YukkuriStudio-1.1.2.msi` | Windows MSI |
-| `YukkuriStudio-1.1.2.apk` | Android 8.0 以上 |
+| `YukkuriStudio-Setup-1.1.3.exe` | Windows インストーラー（推奨） |
+| `YukkuriStudio-1.1.3.msi` | Windows MSI |
+| `YukkuriStudio-1.1.3.apk` | Android 8.0 以上 |
 
 ### 新機能
 - **動画クリップ**：タイムラインに動画を配置（トリミング・速度・音量・位置/大きさ・ワイプ・フェード）。YKScript の `@video`

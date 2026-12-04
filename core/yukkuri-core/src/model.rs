@@ -377,6 +377,42 @@ impl Item {
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
+
+    /// Clamp timing/geometry to valid ranges (used for every item entering the project).
+    pub fn sanitize(&mut self) {
+        let fix = |v: f64, lo: f64, hi: f64, d: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.start = fix(self.start, 0.0, 24.0 * 3600.0, 0.0);
+        self.duration = fix(self.duration, 0.05, 24.0 * 3600.0, 1.0);
+        self.layer = self.layer.min(64);
+        let f32fix = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        match &mut self.kind {
+            ItemKind::Image { x, y, scale, .. } => {
+                *x = f32fix(*x, -2.0, 3.0, 0.5);
+                *y = f32fix(*y, -2.0, 3.0, 0.5);
+                *scale = f32fix(*scale, 0.01, 10.0, 0.5);
+            }
+            ItemKind::Video { x, y, scale, trim, speed, volume, .. } => {
+                *x = f32fix(*x, -2.0, 3.0, 0.5);
+                *y = f32fix(*y, -2.0, 3.0, 0.5);
+                *scale = f32fix(*scale, 0.01, 10.0, 0.6);
+                *trim = fix(*trim, 0.0, 24.0 * 3600.0, 0.0);
+                *speed = f32fix(*speed, 0.25, 4.0, 1.0);
+                *volume = f32fix(*volume, 0.0, 4.0, 1.0);
+            }
+            ItemKind::Bgm { volume, .. } | ItemKind::Se { volume, .. } => *volume = f32fix(*volume, 0.0, 4.0, 1.0),
+            ItemKind::Line(l) => {
+                l.speed = l.speed.map(|v| v.clamp(50, 300));
+                l.pitch = l.pitch.map(|v| v.clamp(50, 200));
+                l.volume = l.volume.map(|v| v.min(200));
+            }
+            ItemKind::Telop { style, .. } => {
+                style.size = f32fix(style.size, 0.005, 1.0, 0.08);
+                style.x = f32fix(style.x, -1.0, 2.0, 0.5);
+                style.y = f32fix(style.y, -1.0, 2.0, 0.18);
+            }
+            _ => {}
+        }
+    }
     pub fn active(&self, t: f64) -> bool {
         t >= self.start && t < self.end()
     }
