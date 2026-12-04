@@ -186,7 +186,7 @@ fn run(seed: u64, ops: usize) {
     e.config.engines.bouyomi_addr = "127.0.0.1:1".into();
     e.config.engines.bouyomi_autostart = false;
     e.config.engines.fallback_builtin = true;
-    let mut r = Rng(seed.max(1) * 0x9E37_79B9_7F4A_7C15);
+    let mut r = Rng(seed.max(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut hist = 0;
     let mut prof: std::collections::HashMap<String, (u32, f64)> = Default::default();
     for i in 0..ops {
