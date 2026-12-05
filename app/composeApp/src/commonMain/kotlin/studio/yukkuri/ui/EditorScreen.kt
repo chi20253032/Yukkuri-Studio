@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,8 +40,28 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     var showReplace by remember { mutableStateOf(false) }
     var editCharacter by remember { mutableStateOf<Character?>(null) }
 
+    val rootFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
     Scaffold(
-        modifier = Modifier.onPreviewKeyEvent { e ->
+        modifier = Modifier
+            .focusRequester(rootFocus)
+            .focusable()
+            // any click on the editor (outside text fields) gives keyboard shortcuts back
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        state.altHeld = ev.keyboardModifiers.isAltPressed
+                        state.ctrlHeld = ev.keyboardModifiers.isCtrlPressed || ev.keyboardModifiers.isMetaPressed
+                        state.shiftHeld = ev.keyboardModifiers.isShiftPressed
+                    }
+                }
+            }
+            .onKeyEvent { e -> handleEditorKey(state, e) }
+            .onPreviewKeyEvent { e ->
+            state.altHeld = e.isAltPressed
+            state.ctrlHeld = e.isCtrlPressed || e.isMetaPressed
+            state.shiftHeld = e.isShiftPressed
             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val ctrl = e.isCtrlPressed || e.isMetaPressed
             when {
@@ -48,6 +71,9 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                 ctrl && e.key == Key.E -> { showExport = true; true }
                 ctrl && e.key == Key.H -> { showReplace = true; true }
                 ctrl && e.key == Key.Delete -> { state.deleteSelected(); true }
+                ctrl && e.key == Key.G -> { state.showAiGenerate = true; true }
+                ctrl && e.key == Key.L -> { state.showLibrary = true; true }
+                e.key == Key.F1 -> { state.showShortcuts = true; true }
                 e.key == Key.F5 || (ctrl && e.key == Key.Spacebar) -> { state.togglePlay(); true }
                 else -> false
             }
@@ -77,6 +103,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                         IconButton(onClick = { showReplace = true }) { Icon(Icons.Filled.FindReplace, "置換") }
                         IconButton(onClick = { showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
                         IconButton(onClick = { state.showProjectSettings = true }) { Icon(Icons.Filled.Tune, "動画設定") }
+                        ToolsMenu(state)
                         IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
                         IconButton(onClick = { state.save() }) { Icon(Icons.Filled.Save, "保存") }
                     }
@@ -96,6 +123,12 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                                     Triple("YKScript", Icons.Filled.Code) { showScript = true },
                                     Triple("動画設定", Icons.Filled.Tune) { state.showProjectSettings = true },
                                     Triple("設定", Icons.Filled.Settings, onSettings),
+                                    Triple("素材ライブラリ", Icons.Filled.PhotoLibrary) { state.showLibrary = true },
+                                    Triple("AIで動画を生成", Icons.Filled.AutoAwesome) { state.showAiGenerate = true },
+                                    Triple("選択範囲をAIで書き換え", Icons.Filled.EditNote) { state.showAiRewrite = true },
+                                    Triple("サムネイル", Icons.Filled.Photo) { state.showThumbnail = true },
+                                    Triple("YouTube 投稿素材", Icons.Filled.Description) { state.showYoutube = true },
+                                    Triple("書き出しキュー", Icons.Filled.Queue) { state.showQueue = true },
                                 ).forEach { (label, icon, action) ->
                                     DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, onClick = { more = false; action() })
                                 }
@@ -116,11 +149,16 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
         bottomBar = { InputBar(state) },
     ) { pad ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(pad)) {
-        if (maxWidth < 900.dp) {
+        if (maxWidth < 600.dp) {
             CompactEditor(state, onEditCharacter = { editCharacter = it })
             return@BoxWithConstraints
         }
+        if (maxWidth < 1000.dp) {
+            MediumEditor(state, onEditCharacter = { editCharacter = it })
+            return@BoxWithConstraints
+        }
         Column(Modifier.fillMaxSize()) {
+            UpdateBanner(state)
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 AssetPanel(state, onEditCharacter = { editCharacter = it }, modifier = Modifier.width(270.dp).fillMaxHeight())
                 PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
@@ -131,7 +169,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                     Inspector(state, Modifier.width(320.dp).fillMaxHeight())
                 }
             }
-            Timeline(state, Modifier.fillMaxWidth().height(36.dp + 18.dp + 28.dp * 8 + 8.dp))
+            Timeline(state, Modifier.fillMaxWidth().height(timelineHeight))
         }
         }
     }
@@ -142,6 +180,121 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     editCharacter?.let { c -> CharacterDialog(state, c) { editCharacter = null } }
     if (state.showRecorder) RecorderDialog(state) { state.showRecorder = false }
     if (state.missingFiles.isNotEmpty()) RelinkDialog(state)
+    V2Dialogs(state)
+}
+
+val timelineHeight = 40.dp + 22.dp + 28.dp * 9 + 8.dp
+
+/** Single-key shortcuts. Runs after text fields had their chance, so typing never triggers them. */
+private fun handleEditorKey(state: AppState, e: KeyEvent): Boolean {
+    if (e.type != KeyEventType.KeyDown) return false
+    val p = state.project ?: return false
+    val ctrl = e.isCtrlPressed || e.isMetaPressed
+    val frame = 1.0 / p.settings.fps.coerceAtLeast(1)
+    return when {
+        ctrl && e.key == Key.C -> { state.copySelection(); true }
+        ctrl && e.key == Key.X -> { state.copySelection(cut = true); true }
+        ctrl && e.key == Key.V -> { state.paste(); true }
+        ctrl && e.key == Key.D -> { state.duplicateSelection(); true }
+        ctrl && e.key == Key.A -> { state.selectAll(); true }
+        ctrl -> false
+        e.key == Key.Spacebar -> { state.togglePlay(); true }
+        e.key == Key.K -> { state.stop(); true }
+        e.key == Key.L -> { if (!state.playing) state.play(); true }
+        e.key == Key.J -> { state.stop(); state.seek((state.time - 2.0).coerceAtLeast(0.0)); true }
+        e.key == Key.S -> { state.splitAtPlayhead(); true }
+        e.key == Key.M -> { state.addItem(state.newItemAt(ItemKind.Scene("シーン"), Layers.SCENE, 2.2).copy(animIn = Anim.None, animOut = Anim.None)); true }
+        (e.key == Key.Delete || e.key == Key.Backspace) && e.isShiftPressed -> { state.rippleDelete(); true }
+        e.key == Key.Delete || e.key == Key.Backspace -> { state.deleteSelected(); true }
+        e.key == Key.DirectionLeft -> { state.seek((state.time - if (e.isShiftPressed) 1.0 else frame).coerceAtLeast(0.0)); true }
+        e.key == Key.DirectionRight -> { state.seek(state.time + if (e.isShiftPressed) 1.0 else frame); true }
+        e.key == Key.DirectionUp || e.key == Key.DirectionDown -> {
+            // jump between item edges
+            val pts = p.snapPoints(emptySet()).distinct()
+            val t = if (e.key == Key.DirectionUp) pts.lastOrNull { it < state.time - 1e-3 } else pts.firstOrNull { it > state.time + 1e-3 }
+            t?.let { state.seek(it) }
+            true
+        }
+        e.key == Key.MoveHome -> { state.seek(0.0); true }
+        e.key == Key.MoveEnd -> { state.seek(p.duration); true }
+        e.key == Key.Escape -> { state.select(null); true }
+        e.key == Key.N -> { state.snapEnabled = !state.snapEnabled; state.toast(if (state.snapEnabled) "スナップ: オン" else "スナップ: オフ"); true }
+        e.key == Key.Equals || e.key == Key.Plus -> { state.tlZoom = (state.tlZoom * 1.4f).coerceAtMost(800f); true }
+        e.key == Key.Minus -> { state.tlZoom = (state.tlZoom / 1.4f).coerceAtLeast(8f); true }
+        else -> false
+    }
+}
+
+@Composable
+private fun ToolsMenu(state: AppState) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Filled.Apps, "ツール") }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            listOf<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>(
+                Triple("素材ライブラリ (Ctrl+L)", Icons.Filled.PhotoLibrary) { state.showLibrary = true },
+                Triple("AIで動画を生成 (Ctrl+G)", Icons.Filled.AutoAwesome) { state.showAiGenerate = true },
+                Triple("選択範囲をAIで書き換え", Icons.Filled.EditNote) { state.showAiRewrite = true },
+                Triple("表情を自動で付ける", Icons.Filled.EmojiEmotions) { state.autoExpressions(overwrite = false) },
+                Triple("字幕テンプレート", Icons.Filled.Subtitles) { state.showTemplates = true },
+                Triple("サムネイル作成", Icons.Filled.Photo) { state.showThumbnail = true },
+                Triple("YouTube 投稿素材", Icons.Filled.Description) { state.showYoutube = true },
+                Triple("書き出しキュー", Icons.Filled.Queue) { state.showQueue = true },
+                Triple("ショートカット一覧 (F1)", Icons.Filled.Keyboard) { state.showShortcuts = true },
+            ).forEach { (label, icon, action) ->
+                DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, onClick = { open = false; action() })
+            }
+        }
+    }
+}
+
+/** Tablets / narrow windows: preview + side panel, timeline below. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MediumEditor(state: AppState, onEditCharacter: (Character) -> Unit) {
+    var side by remember { mutableStateOf(0) }
+    LaunchedEffect(state.aiOpen) { if (state.aiOpen) side = 2 }
+    Column(Modifier.fillMaxSize()) {
+        UpdateBanner(state)
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.width(320.dp).fillMaxHeight()) {
+                PrimaryTabRow(selectedTabIndex = side) {
+                    listOf("詳細", "素材", "AI").forEachIndexed { i, t -> Tab(selected = side == i, onClick = { side = i }, text = { Text(t) }) }
+                }
+                Box(Modifier.weight(1f)) {
+                    when (side) {
+                        0 -> Inspector(state, Modifier.fillMaxSize())
+                        1 -> AssetPanel(state, onEditCharacter, Modifier.fillMaxSize())
+                        else -> AiPanel(state, Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        Timeline(state, Modifier.fillMaxWidth().height(timelineHeight.coerceAtMost(260.dp)))
+    }
+}
+
+@Composable
+fun UpdateBanner(state: AppState) {
+    val u = state.update ?: return
+    var hidden by remember { mutableStateOf(false) }
+    if (!u.available || hidden) return
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.NewReleases, null)
+            Spacer(Modifier.width(10.dp))
+            Text("新しいバージョン v${u.latest} が出ています（現在 v${u.current}）", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            val prog = state.updateProgress
+            if (prog != null) {
+                LinearProgressIndicator(progress = { prog }, modifier = Modifier.width(160.dp))
+            } else {
+                TextButton(onClick = { state.platform.openUrl(u.url) }) { Text("変更点") }
+                Button(onClick = { state.installUpdate() }) { Text(if (state.platform.isDesktop && u.asset != null) "今すぐ更新" else "ダウンロード") }
+                IconButton(onClick = { hidden = true }) { Icon(Icons.Filled.Close, "閉じる") }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -158,6 +311,7 @@ private fun PreviewPane(state: AppState, modifier: Modifier, compact: Boolean = 
             val img = state.preview
             if (img != null) {
                 Image(img, "プレビュー", contentScale = ContentScale.Fit, filterQuality = androidx.compose.ui.graphics.FilterQuality.High, modifier = Modifier.fillMaxSize())
+                PreviewOverlay(state, Modifier.fillMaxSize())
             } else {
                 LoadingIndicator()
             }
@@ -237,6 +391,16 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
             }
             HorizontalDivider()
             Text("素材を追加（再生位置に配置）", style = MaterialTheme.typography.titleSmall)
+            AddButton(Icons.Filled.PhotoLibrary, "素材ライブラリから") { state.showLibrary = true }
+            var fxMenu by remember { mutableStateOf(false) }
+            Box {
+                AddButton(Icons.Filled.AutoFixHigh, "エフェクト") { fxMenu = true }
+                DropdownMenu(fxMenu, onDismissRequest = { fxMenu = false }) {
+                    EffectKind.entries.forEach { fx ->
+                        DropdownMenuItem(text = { Text(fx.label) }, onClick = { fxMenu = false; state.addEffect(fx) })
+                    }
+                }
+            }
             AddButton(Icons.Filled.Title, "テロップ") {
                 state.addItem(state.newItemAt(ItemKind.Telop("テロップ"), Layers.TELOP).copy(animIn = Anim.Pop))
             }

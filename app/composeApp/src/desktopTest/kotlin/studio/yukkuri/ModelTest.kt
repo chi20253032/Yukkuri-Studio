@@ -45,4 +45,33 @@ class ModelTest {
         assertEquals("今日は量子だぜ", studio.yukkuri.ui.displayText("今日は{量子|りょうし}だぜ"))
         assertEquals("{壊れた", studio.yukkuri.ui.displayText("{壊れた"))
     }
+
+    @Test
+    fun v2EffectsKeyframesAndSnapping() {
+        val json = """
+        {"format_version":1,"id":"p2","name":"v2","settings":{"width":1920,"height":1080,"fps":30,"end_lock":12.0},
+         "characters":[],
+         "items":[
+           {"id":"fx","layer":8,"start":1.0,"duration":1.5,"kind":{"type":"effect","effect":"focus_lines","strength":0.7}},
+           {"id":"img","layer":1,"start":2.0,"duration":4.0,"kind":{"type":"image","path":"a.png","x":0.5,"y":0.5,"scale":0.5},
+            "keyframes":[{"t":0.0,"x":0.5,"y":0.5,"scale":1.0,"rotation":0.0,"opacity":1.0,"ease":"linear"},
+                         {"t":4.0,"x":0.6,"y":0.5,"scale":1.25,"rotation":0.0,"opacity":1.0,"ease":"ease_in_out"}]}
+         ]}
+        """.trimIndent()
+        val p = YkJson.decodeFromString(Project.serializer(), json)
+        val fx = p.items.first { it.id == "fx" }.kind as ItemKind.Effect
+        assertEquals(EffectKind.FocusLines, fx.effect)
+        val img = p.items.first { it.id == "img" }
+        assertEquals(2, img.keyframes.size)
+        assertEquals(Ease.EaseInOut, img.keyframes[1].ease)
+        assertTrue(img.isVisual)
+        // locked length wins over shorter content
+        assertEquals(12.0, p.duration)
+        val pts = p.snapPoints(setOf("img"))
+        assertTrue(0.0 in pts && 12.0 in pts && 1.0 in pts && 2.5 in pts)
+        assertTrue(2.0 !in pts)
+        // round trip keeps keyframes
+        val again = YkJson.decodeFromString(Project.serializer(), YkJson.encodeToString(Project.serializer(), p))
+        assertEquals(p, again)
+    }
 }

@@ -42,11 +42,15 @@ private val templates = listOf(
 fun HomeScreen(state: AppState, onSettings: () -> Unit) {
     LaunchedEffect(Unit) { runCatching { state.refreshRecent() } }
     val cs = MaterialTheme.colorScheme
+    var recoveryClosed by remember { mutableStateOf(false) }
+    if (state.autosaves.isNotEmpty() && !recoveryClosed) RecoveryDialog(state) { recoveryClosed = true }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Yukkuri Studio", style = MaterialTheme.typography.titleLargeEmphasized) },
                 actions = {
+                    if (state.autosaves.isNotEmpty()) IconButton(onClick = { recoveryClosed = false }) { Icon(Icons.Filled.Restore, "自動保存から復元") }
+                    TextButton(onClick = { state.launch { state.checkUpdate(silent = false) } }) { Text("v" + state.appVersion()) }
                     StatusChips(state)
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
                 },

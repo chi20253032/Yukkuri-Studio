@@ -64,16 +64,32 @@ fun Inspector(state: AppState, modifier: Modifier) {
             if (item == null) {
                 Text("タイムラインのアイテムを選択すると、ここで編集できます。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider()
-                Text("ショートカット", style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(onClick = { state.autoExpressions(overwrite = false) }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.EmojiEmotions, null); Spacer(Modifier.width(6.dp)); Text("セリフに表情を自動で付ける")
+                }
+                Text("ショートカット（F1 で一覧）", style = MaterialTheme.typography.titleSmall)
                 listOf(
-                    "Enter" to "セリフ追加", "Tab" to "話者切替", "Ctrl+1〜9" to "話者を直接選択", "Ctrl+Z / Ctrl+Y" to "元に戻す / やり直す",
-                    "Ctrl+S" to "保存", "Ctrl+E" to "書き出し", "Ctrl+H" to "一括置換", "F5 / Ctrl+Space" to "再生 / 停止", "Ctrl+Delete" to "選択を削除",
+                    "Enter" to "セリフ追加", "Tab" to "話者切替", "Space" to "再生 / 停止", "S" to "再生位置で分割",
+                    "Ctrl+C / V" to "コピー / 貼り付け", "Shift+Delete" to "詰めて削除", "Alt+ドラッグ" to "スナップ無効",
                 ).forEach { (k, v) ->
                     Row { Text(k, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(130.dp)); Text(v, style = MaterialTheme.typography.bodySmall) }
                 }
                 return@Column
             }
-            key(item.id, item.start, item.duration, item.kind) { ItemEditor(state, p, item) }
+            val many = state.selectedIds().size
+            if (many > 1) {
+                Text("$many 件を選択中", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { state.autoExpressions(overwrite = true) }) { Text("表情を自動") }
+                    OutlinedButton(onClick = { state.showAiRewrite = true }) { Text("AIで書き換え") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { state.copySelection() }) { Text("コピー") }
+                    OutlinedButton(onClick = { state.rippleDelete() }) { Text("詰めて削除") }
+                }
+                HorizontalDivider()
+            }
+            key(item.id, item.start, item.duration, item.kind, item.keyframes) { ItemEditor(state, p, item) }
         }
     }
 }
@@ -158,6 +174,10 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
                 Text(if (k.visible) "ここから立ち絵を表示" else "ここから立ち絵を隠す（声と字幕はそのまま）")
             }
         }
+        is ItemKind.Effect -> {
+            EnumDropdown("エフェクト", k.effect, EffectKind.entries.toList(), { it.label }, { draft = draft.copy(kind = k.copy(effect = it)) })
+            LabeledSlider("強さ", k.strength, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(strength = it)) }
+        }
         is ItemKind.Bg -> {
             when (val b = k.background) {
                 is Background.Image -> Text(b.path, style = MaterialTheme.typography.bodySmall)
@@ -180,6 +200,7 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
     } else {
         Text("開始 ${formatTime(item.start)} ・ 長さ ${formatTime(item.duration)}（音声に合わせて自動）", style = MaterialTheme.typography.bodySmall)
     }
+    if (item.isVisual) KeyframeSection(state, item)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { state.updateItem(draft, synth = draft.kind is ItemKind.Line) }, enabled = changed, shapes = ButtonDefaults.shapes()) {
             Icon(Icons.Filled.Check, null)
@@ -358,6 +379,52 @@ private fun ChatBubble(m: ChatMessage) {
                     }
                 }
             }
+        }
+    }
+}
+
+
+/** Keyframes: add at the playhead, presets, list with easing. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeyframeSection(state: AppState, item: Item) {
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("キーフレーム", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        if (item.keyframes.isNotEmpty()) TextButton(onClick = { state.deleteKeyframe(item) }) { Text("すべて削除") }
+    }
+    Text(
+        if (item.keyframes.isEmpty()) "再生位置で「追加」すると、その時点の位置・大きさを記録します。プレビューでドラッグすると、キーフレームがある項目は再生位置にキーフレームが付きます。"
+        else "${item.keyframes.size} 個。プレビューで動かすと再生位置のキーフレームが更新されます。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val inside = state.time >= item.start && state.time <= item.end
+    FilledTonalButton(onClick = { state.addKeyframe(item) }, enabled = inside) {
+        Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text(if (inside) "再生位置 (${formatTime(state.time - item.start)}) に追加" else "再生位置がこの項目の外です")
+    }
+    Text("ワンタッチ動き", style = MaterialTheme.typography.labelMedium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("zoom_in" to "ズームイン", "zoom_out" to "ズームアウト", "pan_left" to "左へ流す", "pan_right" to "右へ流す", "spin" to "回転登場", "bounce_in" to "バウンド登場", "float" to "ふわふわ").forEach { (id, label) ->
+            SuggestionChip(onClick = { state.keyframePreset(item, id) }, label = { Text(label) })
+        }
+    }
+    item.keyframes.forEach { k ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { state.seek(item.start + k.t) }) { Text(formatTime(k.t)) }
+            Text("x${(k.x * 100).toInt()} y${(k.y * 100).toInt()} ×${(k.scale * 100).toInt()}% ${k.rotation.toInt()}°", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { menu = true }) { Text(k.ease.label) }
+                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    Ease.entries.forEach { e ->
+                        DropdownMenuItem(text = { Text(e.label) }, onClick = {
+                            menu = false
+                            state.updateItem(item.copy(keyframes = item.keyframes.map { if (it == k) it.copy(ease = e) else it }))
+                        })
+                    }
+                }
+            }
+            IconButton(onClick = { state.deleteKeyframe(item, k.t) }) { Icon(Icons.Filled.Close, "削除", Modifier.size(18.dp)) }
         }
     }
 }

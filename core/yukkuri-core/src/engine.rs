@@ -94,6 +94,7 @@ pub struct Engine {
     mix_cache: Option<(u64, Arc<(Vec<f32>, Vec<f32>)>)>,
     queue: Arc<Mutex<ext::Queue>>,
     update_status: Arc<Mutex<Value>>,
+    update_check: Arc<Mutex<Option<Value>>>,
 }
 
 fn now() -> u64 {
@@ -164,6 +165,7 @@ impl Engine {
             mix_cache: None,
             queue: Arc::new(Mutex::new(ext::Queue::default())),
             update_status: Arc::new(Mutex::new(json!({}))),
+            update_check: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -829,7 +831,11 @@ impl Engine {
                 let history: Vec<ChatMessage> = serde_json::from_value(cmd["history"].clone()).unwrap_or_default();
                 let msg = s("message").ok_or("message が必要です")?;
                 let current = script::to_script(&self.project);
-                let r = ai::co_create(&self.config.ai, &history, &current, &msg, &ai::call_claude)?;
+                let mut opt: ai::AiOptions = serde_json::from_value(cmd["options"].clone()).unwrap_or_default();
+                if opt.assets.is_empty() {
+                    opt.assets = self.asset_files();
+                }
+                let r = ai::co_create_ex(&self.config.ai, &history, &current, &msg, &opt, &ai::call_claude)?;
                 Ok(serde_json::to_value(r).unwrap())
             }
             "bouyomi_status" => match voice::bouyomi::Bouyomi::new(&self.config.engines.bouyomi_addr).ping() {

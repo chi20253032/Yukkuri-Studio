@@ -46,6 +46,7 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
     var crf by remember { mutableStateOf(18f) }
     var loud by remember { mutableStateOf(true) }
     var srt by remember { mutableStateOf(true) }
+    var vertical by remember { mutableStateOf(false) }
     val st = state.exportStatus
     val encoderNames = mapOf(
         "auto" to "自動（GPU があればハードウェア）", "libx264" to "H.264 (CPU・高画質)", "libx265" to "H.265/HEVC 10bit (CPU)", "h264_nvenc" to "H.264 NVIDIA NVENC (高速)",
@@ -78,6 +79,13 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(srt, { srt = it }); Spacer(Modifier.width(8.dp)); Text("字幕(SRT)と YouTube チャプターも出力")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(vertical, { vertical = it }); Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text("ショート動画 (9:16 縦型)")
+                        Text("画面を縦に再構成し、字幕を大きく下部に配置します", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 if (st != null) {
                     val prog = if (st.total > 0) st.done.toFloat() / st.total else 0f
                     if (st.running) {
@@ -96,13 +104,15 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
             if (st?.running == true) {
                 TextButton(onClick = { state.cancelExport() }) { Text("キャンセル") }
             } else {
-                Button(onClick = {
+                val opts = {
                     val h = res.toIntOrNull()
                     val w = h?.let { (it.toLong() * p.settings.width / p.settings.height).toInt() and 1.inv() }
-                    state.startExport(
-                        ExportOptions(path = path, encoder = encoder, crf = crf.toInt(), width = w, height = h, fps = fps, normalizeLoudness = loud, writeSrt = srt, writeChapters = srt),
-                    )
-                }, enabled = path.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("書き出し開始") }
+                    ExportOptions(path = path, encoder = encoder, crf = crf.toInt(), width = w, height = h, fps = fps, normalizeLoudness = loud, writeSrt = srt, writeChapters = srt, vertical = vertical)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { state.enqueueExport(opts()); onClose() }, enabled = path.isNotBlank()) { Text("キューに追加") }
+                    Button(onClick = { state.startExport(opts()) }, enabled = path.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("書き出し開始") }
+                }
             }
         },
         dismissButton = { if (st?.running != true) TextButton(onClick = onClose) { Text("閉じる") } },
@@ -288,6 +298,14 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
                         OutlinedButton(onClick = {
                             state.launch { state.platform.pickDirectory("立ち絵フォルダ（base.png, eyes_open.png, mouth_a.png …）")?.let { c = c.copy(appearance = Appearance.Images(it)) } }
                         }) { Text("立ち絵画像フォルダを使う") }
+                        OutlinedButton(onClick = {
+                            state.launch { state.platform.pickDirectory("パーツ式立ち絵フォルダ（後・体・顔・髪・眉・目・口・他）")?.let { c = c.copy(appearance = Appearance.Parts(it)) } }
+                        }) { Text("パーツ式立ち絵（YMM4 形式）を使う") }
+                    }
+                    is Appearance.Parts -> {
+                        Text("パーツ式立ち絵: ${a.dir}", style = MaterialTheme.typography.bodySmall)
+                        Text("後・体・顔・髪・眉・目・口・他 のフォルダ構成（YMM4 / きつね式）。目は自動でまばたき、口は声の大きさに合わせて動きます。表情に合う眉・目・口のパーツを自動で選びます。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = { c = c.copy(appearance = Appearance.Builtin(Rgba(70, 40, 30), Rgba(220, 30, 50), Rgba(255, 228, 205))) }) { Text("内蔵キャラクターに戻す") }
                     }
                     is Appearance.Images -> {
                         Text("立ち絵フォルダ: ${a.dir}", style = MaterialTheme.typography.bodySmall)

@@ -104,6 +104,8 @@ data class VideoSettings(
     @SerialName("target_lufs") val targetLufs: Double = -14.0,
     val ducking: Double = 0.6,
     val subtitle: SubtitleStyle = SubtitleStyle(),
+    /** Fixed video length (null = ends with the last element). */
+    @SerialName("end_lock") val endLock: Double? = null,
 )
 
 @Serializable
@@ -144,6 +146,10 @@ sealed class Appearance {
 
     @Serializable @SerialName("images")
     data class Images(val dir: String) : Appearance()
+
+    /** YMM4 / kitsune-style parts folder (後 体 顔 髪 眉 目 口 他). */
+    @Serializable @SerialName("parts")
+    data class Parts(val dir: String) : Appearance()
 }
 
 @Serializable
@@ -235,7 +241,46 @@ sealed class ItemKind {
 
     @Serializable @SerialName("visibility")
     data class Visibility(val character: String, val visible: Boolean) : ItemKind()
+
+    @Serializable @SerialName("effect")
+    data class Effect(val effect: EffectKind, val strength: Float = 0.5f) : ItemKind()
 }
+
+@Serializable
+enum class EffectKind(val label: String) {
+    @SerialName("shake") Shake("揺れ"),
+    @SerialName("zoom") Zoom("ズーム"),
+    @SerialName("focus_lines") FocusLines("集中線"),
+    @SerialName("flash") Flash("フラッシュ"),
+    @SerialName("blur") Blur("ぼかし"),
+    @SerialName("grayscale") Grayscale("モノクロ"),
+    @SerialName("sepia") Sepia("セピア"),
+    @SerialName("warm") Warm("暖色"),
+    @SerialName("cool") Cool("寒色"),
+    @SerialName("vignette") Vignette("周辺減光"),
+}
+
+@Serializable
+enum class Ease(val label: String) {
+    @SerialName("linear") Linear("一定"),
+    @SerialName("ease_in") EaseIn("加速"),
+    @SerialName("ease_out") EaseOut("減速"),
+    @SerialName("ease_in_out") EaseInOut("なめらか"),
+    @SerialName("back") Back("はずむ"),
+    @SerialName("bounce") Bounce("バウンド"),
+    @SerialName("step") Step("瞬間"),
+}
+
+@Serializable
+data class Keyframe(
+    val t: Double,
+    val x: Float,
+    val y: Float,
+    val scale: Float = 1f,
+    val rotation: Float = 0f,
+    val opacity: Float = 1f,
+    val ease: Ease = Ease.Linear,
+)
 
 @Serializable
 data class Item(
@@ -246,8 +291,11 @@ data class Item(
     @SerialName("anim_in") val animIn: Anim = Anim.None,
     @SerialName("anim_out") val animOut: Anim = Anim.None,
     val kind: ItemKind,
+    val keyframes: List<Keyframe> = emptyList(),
 ) {
     val end: Double get() = start + duration
+    /** Images, videos and telops can be moved in the preview and keyframed. */
+    val isVisual: Boolean get() = kind is ItemKind.Image || kind is ItemKind.Video || kind is ItemKind.Telop
 }
 
 object Layers {
@@ -259,7 +307,8 @@ object Layers {
     const val BGM = 5
     const val SE = 6
     const val VIDEO = 7
-    val names = listOf("背景", "画像", "セリフ", "テロップ", "シーン", "BGM", "効果音", "動画")
+    const val EFFECT = 8
+    val names = listOf("背景", "画像", "セリフ", "テロップ", "シーン", "BGM", "効果音", "動画", "エフェクト")
 }
 
 @Serializable
@@ -271,6 +320,7 @@ data class Project(
     val characters: List<Character> = emptyList(),
     val items: List<Item> = emptyList(),
     @SerialName("ai_history") val aiHistory: List<ChatMessage> = emptyList(),
+    val thumbnail: ThumbSpec? = null,
 ) {
     fun character(id: String) = characters.firstOrNull { it.id == id }
 
@@ -288,9 +338,64 @@ data class Project(
         return visible
     }
     val lines: List<Item> get() = items.filter { it.kind is ItemKind.Line }.sortedBy { it.start }
+    /** Same rule as Project::duration in Rust (fixed length never cuts speech). */
     val duration: Double
-        get() = items.filter { it.kind !is ItemKind.Bgm && it.kind !is ItemKind.Bg && it.kind !is ItemKind.Visibility }.maxOfOrNull { it.end } ?: 0.0
+        get() {
+            val content = items.filter { it.kind !is ItemKind.Bgm && it.kind !is ItemKind.Bg && it.kind !is ItemKind.Visibility }.maxOfOrNull { it.end } ?: 0.0
+            val lock = settings.endLock ?: return content
+            return maxOf(lock, items.filter { it.kind is ItemKind.Line }.maxOfOrNull { it.end } ?: 0.0)
+        }
+
+    /** Times an edited element snaps to (mirrors Project::snap_points). */
+    fun snapPoints(exclude: Set<String>): List<Double> {
+        val v = mutableListOf(0.0, duration)
+        for (it in items) {
+            if (it.id in exclude) continue
+            v += it.start
+            if (it.kind !is ItemKind.Visibility && it.kind !is ItemKind.Scene) v += it.end
+        }
+        return v.sorted()
+    }
 }
+
+@Serializable
+data class ThumbSpec(
+    val t: Double = 0.0,
+    val title: String = "",
+    val sub: String = "",
+    @SerialName("title_color") val titleColor: Rgba = Rgba(255, 236, 60),
+    val outline: Rgba = Rgba(20, 10, 0),
+    @SerialName("sub_band") val subBand: Rgba = Rgba(220, 30, 60, 235),
+    val layout: String = "left",
+    val characters: List<String> = emptyList(),
+    val expression: Expression = Expression.Surprised,
+    val darken: Float = 0.35f,
+    val tilt: Float = -4f,
+)
+
+@Serializable
+data class ItemBox(val id: String, val kind: String, val cx: Float, val cy: Float, val w: Float, val h: Float, val rotation: Float = 0f)
+
+@Serializable
+data class Asset(val path: String, val name: String, val kind: String, val tags: List<String> = emptyList(), val size: Long = 0)
+
+@Serializable
+data class ExportJob(
+    val id: String,
+    val name: String,
+    val path: String,
+    val vertical: Boolean = false,
+    val status: String,
+    val done: Long = 0,
+    val total: Long = 0,
+    val error: String? = null,
+)
+
+@Serializable
+data class AutosaveEntry(val file: String, val name: String, val modified: Long = 0, val duration: Double = 0.0, val lines: Int = 0, val id: String = "")
+
+@Serializable
+data class UpdateInfo(val current: String, val latest: String, val available: Boolean, val notes: String = "", val url: String = "", val asset: String? = null)
 
 @Serializable
 data class EngineConfig(
@@ -361,6 +466,9 @@ data class AppConfig(
     val theme: String = "system",
     @SerialName("autosave_seconds") val autosaveSeconds: Int = 60,
     @SerialName("default_encoder") val defaultEncoder: String = "auto",
+    @SerialName("subtitle_templates") val subtitleTemplates: Map<String, SubtitleStyle> = emptyMap(),
+    @SerialName("library_dirs") val libraryDirs: List<String> = emptyList(),
+    @SerialName("asset_tags") val assetTags: Map<String, List<String>> = emptyMap(),
 )
 
 @Serializable
@@ -375,6 +483,7 @@ data class ExportOptions(
     @SerialName("normalize_loudness") val normalizeLoudness: Boolean = true,
     @SerialName("write_srt") val writeSrt: Boolean = true,
     @SerialName("write_chapters") val writeChapters: Boolean = true,
+    val vertical: Boolean = false,
 )
 
 @Serializable

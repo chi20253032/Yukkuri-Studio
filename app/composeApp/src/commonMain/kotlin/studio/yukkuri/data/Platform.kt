@@ -21,6 +21,12 @@ interface PlatformApi {
     fun rgbaToImage(bytes: ByteArray, w: Int, h: Int): ImageBitmap
     fun loadImage(path: String): ImageBitmap?
     fun now(): Long
+    /** Open a web page in the browser. */
+    fun openUrl(url: String) {}
+    /** Run a downloaded installer (desktop) and quit the app. */
+    fun launchInstaller(path: String) {}
+    /** Put text on the system clipboard. */
+    fun copyText(text: String) {}
 }
 
 expect fun platform(): PlatformApi

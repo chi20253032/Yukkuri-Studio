@@ -165,4 +165,16 @@ object AndroidPlatform : PlatformApi {
     override fun loadImage(path: String): ImageBitmap? = runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
 
     override fun now(): Long = System.currentTimeMillis()
+
+    override fun openUrl(url: String) {
+        if (!url.startsWith("https://")) return
+        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    override fun copyText(text: String) {
+        runCatching {
+            val cm = activity.getSystemService(android.content.ClipboardManager::class.java)
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Yukkuri Studio", text))
+        }
+    }
 }

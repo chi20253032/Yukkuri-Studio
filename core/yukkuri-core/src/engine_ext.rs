@@ -519,8 +519,25 @@ impl Engine {
             "check_update" => {
                 let cur = s("current").unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
                 let platform = s("platform").unwrap_or_else(|| if cfg!(target_os = "android") { "android".into() } else { "windows".into() });
+                if cmd["async"].as_bool().unwrap_or(false) {
+                    // network work must not hold the engine lock: run in the background, poll update_check_result
+                    let slot = self.update_check.clone();
+                    *slot.lock().unwrap() = None;
+                    std::thread::spawn(move || {
+                        let v = match crate::update::check(&cur, &platform) {
+                            Ok(i) => serde_json::to_value(i).unwrap(),
+                            Err(e) => json!({"error": e}),
+                        };
+                        *slot.lock().unwrap() = Some(v);
+                    });
+                    return Ok(json!({"pending": true}));
+                }
                 Ok(serde_json::to_value(crate::update::check(&cur, &platform)?).unwrap())
             }
+            "update_check_result" => Ok(match self.update_check.lock().unwrap().clone() {
+                Some(v) => json!({"done": true, "result": v}),
+                None => json!({"done": false}),
+            }),
             "download_update" => {
                 let url = s("url").ok_or("url が必要です")?;
                 let name = url.rsplit('/').next().unwrap_or("YukkuriStudio-Setup.exe").to_string();

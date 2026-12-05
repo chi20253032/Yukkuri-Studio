@@ -37,6 +37,28 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
     var bouyomiConnected by mutableStateOf<Boolean?>(null)
 
     var selected by mutableStateOf<String?>(null)
+    /** Multi-selection (always contains [selected] when that is set). */
+    var selection by mutableStateOf<Set<String>>(emptySet())
+    var clipboard by mutableStateOf<List<Item>>(emptyList())
+    var snapEnabled by mutableStateOf(true)
+    var altHeld by mutableStateOf(false)
+    var ctrlHeld by mutableStateOf(false)
+    var shiftHeld by mutableStateOf(false)
+    var tlZoom by mutableStateOf(60f)
+    var boxes by mutableStateOf<List<ItemBox>>(emptyList())
+    var exportJobs by mutableStateOf<List<ExportJob>>(emptyList())
+    var autosaves by mutableStateOf<List<AutosaveEntry>>(emptyList())
+    var update by mutableStateOf<UpdateInfo?>(null)
+    var updateProgress by mutableStateOf<Float?>(null)
+    var showLibrary by mutableStateOf(false)
+    var showThumbnail by mutableStateOf(false)
+    var showQueue by mutableStateOf(false)
+    var showAiGenerate by mutableStateOf(false)
+    var showAiRewrite by mutableStateOf(false)
+    var showYoutube by mutableStateOf(false)
+    var showTemplates by mutableStateOf(false)
+    var showShortcuts by mutableStateOf(false)
+    internal var queueJob: Job? = null
     var time by mutableStateOf(0.0)
     var playing by mutableStateOf(false)
     var preview by mutableStateOf<ImageBitmap?>(null)
@@ -88,6 +110,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
                 runCatching { core.call("bouyomi_autostart") }
             }
             checkBouyomi()
+            loadAutosaves()
+            checkUpdate(silent = true)
         }
         scope.launch {
             while (isActive) {
@@ -113,6 +137,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
             busy = null
         }
     }
+
+    fun scopeLaunch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
 
     fun launch(label: String? = null, block: suspend () -> Unit) {
         scope.launch { guarded(label, block) }
@@ -156,6 +182,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         project?.let { p ->
             if (p.characters.none { it.id == inputCharacter }) inputCharacter = p.characters.firstOrNull()?.id ?: ""
             if (selected != null && p.items.none { it.id == selected }) selected = null
+            val ids = p.items.mapTo(HashSet()) { it.id }
+            if (selection.any { it !in ids }) selection = selection.filterTo(HashSet()) { it in ids }
         }
         requestFrame()
     }
@@ -239,8 +267,9 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
     fun updateItem(item: Item, synth: Boolean = false) = run("update_item", mapOf("item" to enc(item), "synth" to bool(synth)))
     fun addItem(item: Item) = run("add_item", mapOf("item" to enc(item)))
     fun deleteSelected() {
-        val id = selected ?: return
-        run("delete_items", mapOf("ids" to enc(listOf(id))))
+        val ids = selectedIds()
+        if (ids.isEmpty()) return
+        run("delete_items", mapOf("ids" to enc(ids)))
     }
     fun moveItem(id: String, start: Double, layer: Int? = null) =
         run("move_item", mapOf("id" to str(id), "start" to num(start), "layer" to num(layer)))
@@ -267,6 +296,7 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
             val t = time
             val img = withContext(Dispatchers.Default) { core.render(t, w, h)?.let { platform.rgbaToImage(it, w, h) } }
             if (img != null) preview = img
+            refreshBoxes()
         }
     }
 

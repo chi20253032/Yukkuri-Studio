@@ -146,6 +146,26 @@ object DesktopPlatform : PlatformApi {
 
     override fun now(): Long = System.currentTimeMillis()
 
+    override fun openUrl(url: String) {
+        if (!url.startsWith("https://")) return
+        runCatching { Desktop.getDesktop().browse(java.net.URI(url)) }
+    }
+
+    override fun launchInstaller(path: String) {
+        val f = File(path)
+        if (!f.isFile) return
+        runCatching {
+            ProcessBuilder(f.absolutePath).start()
+            kotlin.system.exitProcess(0)
+        }
+    }
+
+    override fun copyText(text: String) {
+        runCatching {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
+        }
+    }
+
     fun appIcon(): Painter? = runCatching {
         val stream = DesktopPlatform::class.java.getResourceAsStream("/icon.png") ?: return null
         BitmapPainter(Image.makeFromEncoded(stream.readBytes()).toComposeImageBitmapCompat())
