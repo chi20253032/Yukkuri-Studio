@@ -8,7 +8,12 @@ import androidx.compose.ui.window.rememberWindowState
 import studio.yukkuri.ui.App
 import studio.yukkuri.ui.AppState
 
-fun main() = application {
+fun main(args: Array<String>) {
+    if (runInstallerMode(args)) return
+    editor()
+}
+
+private fun editor() = application {
     var state: AppState? = null
     Window(
         onCloseRequest = {

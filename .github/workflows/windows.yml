@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "1.1.5"
+  APP_VERSION: "1.2.0"
 
 jobs:
   rust-tests:
@@ -89,7 +89,7 @@ jobs:
         shell: bash
         working-directory: core
         run: |
-          cargo build --release -p yukkuri-core 2>&1 | tee ../rust-build.log; test ${PIPESTATUS[0]} -eq 0
+          cargo build --release -p yukkuri-core -p yukkuri-setup 2>&1 | tee ../rust-build.log; test ${PIPESTATUS[0]} -eq 0
           cargo test --release -p yukkuri-core 2>&1 | tee -a ../rust-build.log; test ${PIPESTATUS[0]} -eq 0
 
       - name: Build BouyomiChan plugin + bridge
@@ -150,18 +150,27 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: app/composeApp/build/screenshots/*.png
 
-      - name: Package installers (exe + msi)
+      - name: Package installers (setup exe + msi)
         shell: bash
         working-directory: app
-        run: gradle :composeApp:packageReleaseDistributionForCurrentOS -Pyk.version=${{ env.APP_VERSION }} --stacktrace 2>&1 | tee ../gradle-package.log; test ${PIPESTATUS[0]} -eq 0
+        run: gradle :composeApp:packageReleaseDistributionForCurrentOS :composeApp:createReleaseDistributable -Pyk.version=${{ env.APP_VERSION }} --stacktrace 2>&1 | tee ../gradle-package.log; test ${PIPESTATUS[0]} -eq 0
 
       - name: Install (msi, silent) and launch smoke test
         shell: pwsh
         run: |
           $bin = "app/composeApp/build/compose/binaries/main-release"
-          $exe = Get-ChildItem "$bin/exe" -Filter *.exe | Select-Object -First 1
           $msi = Get-ChildItem "$bin/msi" -Filter *.msi | Select-Object -First 1
-          Copy-Item $exe.FullName "YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe"
+          # Material 3 Expressive setup: Rust stub + zipped app image + trailer
+          7z a -tzip -mx=7 payload.zip "$bin/app/YukkuriStudio" | Out-Null
+          $stub = [IO.File]::ReadAllBytes("core/target/release/yukkuri-setup.exe")
+          $setup = "YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe"
+          $out = [IO.File]::Create((Join-Path $PWD $setup))
+          $out.Write($stub, 0, $stub.Length)
+          $z = [IO.File]::OpenRead((Join-Path $PWD "payload.zip")); $z.CopyTo($out); $z.Close()
+          $out.Write([BitConverter]::GetBytes([uint64]$stub.Length), 0, 8)
+          $out.Write([Text.Encoding]::ASCII.GetBytes("YKSETUP1"), 0, 8)
+          $out.Close()
+          Write-Host "setup size $((Get-Item $setup).Length)"
           Copy-Item $msi.FullName "YukkuriStudio-${{ env.APP_VERSION }}.msi"
           $p = Start-Process msiexec.exe -ArgumentList "/i `"$($msi.FullName)`" /qn /l*v msi.log" -Wait -PassThru
           Write-Host "msiexec exit $($p.ExitCode)"
@@ -172,6 +181,18 @@ jobs:
           Start-Sleep -Seconds 25
           if ($proc.HasExited) { throw "app exited early with code $($proc.ExitCode)" }
           Write-Host "app is running (pid $($proc.Id))"
+          Stop-Process -Id $proc.Id -Force
+          # silent per-user install with the new setup (also removes the MSI install above)
+          $p = Start-Process ".\YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe" -ArgumentList "/S" -Wait -PassThru
+          Write-Host "setup exit $($p.ExitCode)"
+          $inst = Join-Path $env:LOCALAPPDATA "Programs\YukkuriStudio\YukkuriStudio.exe"
+          if (-not (Test-Path $inst)) { throw "setup did not install the app" }
+          $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\YukkuriStudio"
+          Write-Host "registered $($key.DisplayName) $($key.DisplayVersion)"
+          if ($key.DisplayVersion -ne "${{ env.APP_VERSION }}") { throw "wrong registered version" }
+          $proc = Start-Process $inst -PassThru
+          Start-Sleep -Seconds 20
+          if ($proc.HasExited) { throw "installed app exited early with code $($proc.ExitCode)" }
           Stop-Process -Id $proc.Id -Force
           $cfg = Join-Path $env:APPDATA "YukkuriStudio"
           if (Test-Path $cfg) { Get-ChildItem $cfg | Format-Table | Out-String | Write-Host }

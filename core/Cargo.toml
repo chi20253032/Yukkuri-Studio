@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["yukkuri-core", "yukkuri-cli"]
+members = ["yukkuri-core", "yukkuri-cli", "yukkuri-setup"]
 
 [workspace.package]
 version = "1.0.0"

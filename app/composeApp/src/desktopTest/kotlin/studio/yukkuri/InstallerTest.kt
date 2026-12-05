@@ -1,0 +1,52 @@
+package studio.yukkuri
+
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import org.junit.Test
+import studio.yukkuri.ui.YukkuriTheme
+import java.io.File
+import kotlin.test.assertTrue
+
+/** Setup UI: renders, options expand, and installing copies the app and reports progress. */
+class InstallerTest {
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun setupScreens() = runDesktopComposeUiTest(720, 560) {
+        val out = File("build/screenshots").apply { mkdirs() }
+        fun shot(name: String) {
+            waitForIdle()
+            val png = Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG)!!.bytes
+            File(out, "$name.png").writeBytes(png)
+        }
+        setContent { YukkuriTheme("light") { SetupScreen(File(".")) {} } }
+        onNodeWithText("インストール").assertExists()
+        shot("installer-1")
+        onNodeWithText("オプション").performClick()
+        onNodeWithText("インストール先").assertExists()
+        shot("installer-2-options")
+    }
+
+    @Test
+    fun installCopiesFilesWithProgress() {
+        val src = kotlin.io.path.createTempDirectory("yk-src").toFile()
+        File(src, "app/resources").mkdirs()
+        File(src, "YukkuriStudio.exe").writeText("exe")
+        File(src, "app/resources/a.txt").writeText("x".repeat(1000))
+        val dst = kotlin.io.path.createTempDirectory("yk-dst").toFile()
+        File(dst, "app/stale.txt").apply { parentFile.mkdirs(); writeText("old") }
+        if (!System.getProperty("os.name").lowercase().contains("win")) return
+        val seen = mutableListOf<Float>()
+        Installer.install(src, dst, desktop = false, startMenu = false) { p, _ -> seen += p }
+        assertTrue(File(dst, "app/resources/a.txt").exists())
+        assertTrue(!File(dst, "app/stale.txt").exists())
+        assertTrue(seen.last() == 1f)
+        Runtime.getRuntime().exec(arrayOf("reg", "delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YukkuriStudio", "/f")).waitFor()
+    }
+}

@@ -1,0 +1,376 @@
+package studio.yukkuri
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import studio.yukkuri.ui.YukkuriTheme
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/**
+ * Setup / uninstall UI (Material 3 Expressive). The setup bootstrapper (Rust, `yukkuri-setup`) unpacks
+ * the app into a temp folder and starts it with `--setup <dir>`; the installed app is removed with `--uninstall`.
+ * Per-user install: no administrator rights needed.
+ */
+object Installer {
+    const val APP = "YukkuriStudio"
+    private const val UNINSTALL_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YukkuriStudio"
+    val version: String get() = System.getProperty("yk.version") ?: "1.0.0"
+
+    fun defaultDir(): File = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "Programs\\$APP")
+
+    /** The folder holding the running app (…\YukkuriStudio containing YukkuriStudio.exe). */
+    fun runningAppDir(): File? {
+        val res = System.getProperty("compose.application.resources.dir") ?: return null
+        // <app>\app\resources -> <app>
+        return File(res).parentFile?.parentFile
+    }
+
+    private fun run(vararg cmd: String): String = runCatching {
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        p.waitFor()
+        out
+    }.getOrDefault("")
+
+    private fun ps(script: String): String = run("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $script")
+
+    private fun q(s: String) = s.replace("'", "''")
+
+    /** Product codes of the old MSI-based (jpackage) install, if any. */
+    fun legacyMsiCodes(): List<String> = ps(
+        "Get-ItemProperty 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
+            "Where-Object { \$_.DisplayName -eq 'YukkuriStudio' -and \$_.PSChildName -like '{*' } | ForEach-Object { \$_.PSChildName }",
+    ).lines().map { it.trim() }.filter { it.startsWith("{") }
+
+    fun removeLegacy(codes: List<String>) {
+        for (c in codes) run("msiexec", "/x", c, "/qb", "/norestart")
+    }
+
+    fun isRunning(dir: File): Boolean {
+        val exe = File(dir, "$APP.exe")
+        if (!exe.exists()) return false
+        // a running exe cannot be renamed
+        val tmp = File(dir, "$APP.exe.lockcheck")
+        return if (exe.renameTo(tmp)) { tmp.renameTo(exe); false } else true
+    }
+
+    fun install(src: File, dir: File, desktop: Boolean, startMenu: Boolean, onProgress: (Float, String) -> Unit) {
+        val files = src.walkTopDown().filter { it.isFile }.toList()
+        val total = files.sumOf { it.length() }.coerceAtLeast(1)
+        // replace an older copy completely (removed files must not linger)
+        if (dir.exists()) {
+            onProgress(0f, "古いファイルを削除しています")
+            File(dir, "app").deleteRecursively()
+            File(dir, "runtime").deleteRecursively()
+        }
+        var done = 0L
+        for (f in files) {
+            val rel = f.relativeTo(src)
+            val to = File(dir, rel.path)
+            to.parentFile.mkdirs()
+            Files.copy(f.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            done += f.length()
+            onProgress(done.toFloat() / total * 0.95f, rel.path)
+        }
+        onProgress(0.96f, "ショートカットを作成しています")
+        val exe = File(dir, "$APP.exe").path
+        val lnk = StringBuilder("\$s=New-Object -ComObject WScript.Shell;")
+        fun shortcut(path: String) {
+            lnk.append("\$l=\$s.CreateShortcut('${q(path)}');\$l.TargetPath='${q(exe)}';\$l.WorkingDirectory='${q(dir.path)}';\$l.IconLocation='${q(exe)},0';\$l.Description='Yukkuri Studio';\$l.Save();")
+        }
+        val programs = File(System.getenv("APPDATA") ?: "", "Microsoft\\Windows\\Start Menu\\Programs")
+        if (startMenu) shortcut(File(programs, "Yukkuri Studio.lnk").path)
+        if (desktop) shortcut(File(ps("[Environment]::GetFolderPath('Desktop')").trim(), "Yukkuri Studio.lnk").path)
+        if (startMenu || desktop) ps(lnk.toString())
+        onProgress(0.98f, "アプリを登録しています")
+        val sizeKb = (total / 1024).toString()
+        fun reg(name: String, type: String, value: String) = run("reg", "add", UNINSTALL_KEY, "/v", name, "/t", type, "/d", value, "/f")
+        reg("DisplayName", "REG_SZ", "Yukkuri Studio")
+        reg("DisplayVersion", "REG_SZ", version)
+        reg("Publisher", "REG_SZ", "Yukkuri Studio")
+        reg("DisplayIcon", "REG_SZ", exe)
+        reg("InstallLocation", "REG_SZ", dir.path)
+        reg("UninstallString", "REG_SZ", "\"$exe\" --uninstall")
+        reg("QuietUninstallString", "REG_SZ", "\"$exe\" --uninstall --silent")
+        reg("EstimatedSize", "REG_DWORD", sizeKb)
+        reg("NoModify", "REG_DWORD", "1")
+        reg("NoRepair", "REG_DWORD", "1")
+        onProgress(1f, "完了")
+    }
+
+    /** Removes shortcuts and the registry entry, then deletes the folder once this process has exited. */
+    fun uninstall(dir: File, keepData: Boolean) {
+        val programs = File(System.getenv("APPDATA") ?: "", "Microsoft\\Windows\\Start Menu\\Programs")
+        File(programs, "Yukkuri Studio.lnk").delete()
+        File(ps("[Environment]::GetFolderPath('Desktop')").trim(), "Yukkuri Studio.lnk").delete()
+        run("reg", "delete", UNINSTALL_KEY, "/f")
+        if (!keepData) File(System.getenv("APPDATA") ?: "", APP).deleteRecursively()
+        val pid = ProcessHandle.current().pid()
+        ProcessBuilder(
+            "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+            "Wait-Process -Id $pid -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; Remove-Item -LiteralPath '${q(dir.path)}' -Recurse -Force -ErrorAction SilentlyContinue",
+        ).start()
+    }
+
+    fun launch(dir: File) {
+        runCatching { ProcessBuilder(File(dir, "$APP.exe").path).directory(dir).start() }
+    }
+}
+
+private enum class Step { Welcome, Working, Done, Error }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Hero(icon: androidx.compose.ui.graphics.vector.ImageVector?, spin: Boolean) {
+    val rot = if (spin) {
+        val t = rememberInfiniteTransition()
+        t.animateFloat(0f, 360f, infiniteRepeatable(tween(9000, easing = LinearEasing))).value
+    } else 0f
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(132.dp)) {
+        Box(Modifier.fillMaxSize().rotate(rot).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.primaryContainer))
+        if (icon != null) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(56.dp))
+        } else {
+            val painter = DesktopPlatform.appIcon()
+            if (painter != null) Image(painter, null, Modifier.size(72.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Shell(content: @Composable ColumnScope.() -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            content = content,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun SetupScreen(src: File, onExit: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf(Step.Welcome) }
+    var dir by remember { mutableStateOf(Installer.defaultDir().path) }
+    var desktop by remember { mutableStateOf(true) }
+    var startMenu by remember { mutableStateOf(true) }
+    var launch by remember { mutableStateOf(true) }
+    var removeOld by remember { mutableStateOf(true) }
+    var legacy by remember { mutableStateOf<List<String>>(emptyList()) }
+    var options by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var current by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { legacy = withContext(Dispatchers.IO) { Installer.legacyMsiCodes() } }
+    val shown by animateFloatAsState(progress, MaterialTheme.motionScheme.slowSpatialSpec())
+
+    AnimatedContent(step, transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = 0.94f)) togetherWith fadeOut(tween(150)) }) { s ->
+        when (s) {
+            Step.Welcome -> Shell {
+                Hero(null, spin = false)
+                Text("Yukkuri Studio", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                Text("バージョン ${Installer.version}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("ゆっくり動画をかんたんに。管理者権限なしでインストールできます。", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AnimatedVisibility(options) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh), shape = MaterialTheme.shapes.extraLarge) {
+                        Column(Modifier.padding(20.dp).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(dir, { dir = it }, label = { Text("インストール先") }, singleLine = true, modifier = Modifier.weight(1f))
+                                FilledTonalIconButton(onClick = { scope.launch { DesktopPlatform.pickDirectory("インストール先")?.let { dir = File(it, Installer.APP).path } } }) {
+                                    Icon(Icons.Filled.FolderOpen, "参照")
+                                }
+                            }
+                            @Composable
+                            fun opt(label: String, v: Boolean, set: (Boolean) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, Modifier.weight(1f))
+                                Switch(v, set)
+                            }
+                            opt("デスクトップにショートカット", desktop) { desktop = it }
+                            opt("スタートメニューに追加", startMenu) { startMenu = it }
+                            opt("完了後に起動", launch) { launch = it }
+                            if (legacy.isNotEmpty()) opt("旧バージョン（MSI 版）を削除", removeOld) { removeOld = it }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                    OutlinedButton(onClick = { options = !options }, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = 56.dp)) {
+                        Icon(if (options) Icons.Filled.ExpandLess else Icons.Filled.Tune, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("オプション")
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Button(
+                        onClick = {
+                            val target = File(dir)
+                            if (Installer.isRunning(target)) {
+                                error = "Yukkuri Studio が起動中です。終了してからもう一度お試しください。"
+                                step = Step.Error
+                                return@Button
+                            }
+                            step = Step.Working
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        if (removeOld && legacy.isNotEmpty()) {
+                                            current = "旧バージョンを削除しています"
+                                            Installer.removeLegacy(legacy)
+                                        }
+                                        Installer.install(src, target, desktop, startMenu) { p, f -> progress = p; current = f }
+                                    }
+                                }
+                                r.onSuccess { step = Step.Done }.onFailure { error = it.message ?: it.toString(); step = Step.Error }
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
+                        modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight),
+                    ) {
+                        Icon(Icons.Filled.Download, null, Modifier.size(ButtonDefaults.iconSizeFor(ButtonDefaults.MediumContainerHeight)))
+                        Spacer(Modifier.width(8.dp))
+                        Text("インストール", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+                    }
+                }
+            }
+            Step.Working -> Shell {
+                LoadingIndicator(Modifier.size(96.dp))
+                Text("インストールしています", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                LinearWavyProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxWidth(0.8f).height(14.dp))
+                Text("${(shown * 100).toInt()}%", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                Text(current, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            Step.Done -> Shell {
+                Hero(Icons.Filled.Check, spin = true)
+                Text("インストールが完了しました", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("スタートメニューやデスクトップから起動できます。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(
+                    onClick = { if (launch) Installer.launch(File(dir)); onExit() },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight),
+                ) {
+                    Icon(if (launch) Icons.Filled.RocketLaunch else Icons.Filled.Done, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (launch) "起動する" else "閉じる", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            Step.Error -> Shell {
+                Hero(Icons.Filled.ErrorOutline, spin = false)
+                Text("インストールできませんでした", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(error, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = onExit, shapes = ButtonDefaults.shapes()) { Text("閉じる") }
+                    Button(onClick = { step = Step.Welcome }, shapes = ButtonDefaults.shapes()) { Text("戻る") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun UninstallScreen(dir: File, onExit: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf(Step.Welcome) }
+    var keepData by remember { mutableStateOf(true) }
+    AnimatedContent(step, transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = 0.94f)) togetherWith fadeOut(tween(150)) }) { s ->
+        when (s) {
+            Step.Welcome, Step.Error -> Shell {
+                Hero(Icons.Filled.DeleteOutline, spin = false)
+                Text("Yukkuri Studio をアンインストール", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(dir.path, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(max = 420.dp)) {
+                    Text("プロジェクトと設定を残す", Modifier.weight(1f))
+                    Switch(keepData, { keepData = it })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = onExit, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = 56.dp)) { Text("キャンセル") }
+                    Button(
+                        onClick = {
+                            step = Step.Working
+                            scope.launch {
+                                withContext(Dispatchers.IO) { Installer.uninstall(dir, keepData) }
+                                step = Step.Done
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+                        modifier = Modifier.heightIn(min = 56.dp),
+                    ) { Text("アンインストール") }
+                }
+            }
+            Step.Working -> Shell {
+                LoadingIndicator(Modifier.size(96.dp))
+                Text("削除しています", style = MaterialTheme.typography.headlineMedium)
+            }
+            Step.Done -> Shell {
+                Hero(Icons.Filled.Check, spin = true)
+                Text("アンインストールしました", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Button(onClick = onExit, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = 56.dp)) { Text("閉じる") }
+            }
+        }
+    }
+}
+
+/** Entry for `--setup <dir>` / `--uninstall` (optionally `--silent`). Returns false when not in installer mode. */
+fun runInstallerMode(args: Array<String>): Boolean {
+    val silent = "--silent" in args
+    val setupIdx = args.indexOf("--setup")
+    val src = if (setupIdx >= 0) args.getOrNull(setupIdx + 1)?.let(::File) else null
+    val uninstall = "--uninstall" in args
+    if (src == null && !uninstall) return false
+    val appDir = Installer.runningAppDir() ?: File(".").absoluteFile
+    if (silent) {
+        if (src != null) {
+            Installer.removeLegacy(Installer.legacyMsiCodes())
+            Installer.install(src, Installer.defaultDir(), desktop = true, startMenu = true) { _, _ -> }
+        } else Installer.uninstall(appDir, keepData = true)
+        return true
+    }
+    application {
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = if (uninstall) "Yukkuri Studio アンインストール" else "Yukkuri Studio セットアップ",
+            state = rememberWindowState(size = DpSize(720.dp, 560.dp), position = WindowPosition(Alignment.Center)),
+            resizable = false,
+            icon = DesktopPlatform.appIcon(),
+        ) {
+            YukkuriTheme("system") {
+                if (uninstall) UninstallScreen(appDir, ::exitApplication) else SetupScreen(src!!, ::exitApplication)
+            }
+        }
+    }
+    return true
+}

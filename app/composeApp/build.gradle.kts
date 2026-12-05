@@ -61,9 +61,9 @@ kotlin {
 compose.desktop {
     application {
         mainClass = "studio.yukkuri.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dsun.java2d.d3d=true", "-Xmx3g")
+        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dsun.java2d.d3d=true", "-Xmx3g", "-Dyk.version=$appVersion")
         nativeDistributions {
-            targetFormats(TargetFormat.Exe, TargetFormat.Msi)
+            targetFormats(TargetFormat.Msi)
             packageName = "YukkuriStudio"
             packageVersion = appVersion
             description = "Yukkuri Studio - yukkuri video editor"
