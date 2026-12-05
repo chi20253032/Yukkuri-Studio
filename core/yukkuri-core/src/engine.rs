@@ -16,6 +16,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+#[path = "engine_ext.rs"]
+mod ext;
+pub use ext::guess_expression;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RecentEntry {
     pub path: String,
@@ -35,6 +39,12 @@ pub struct AppConfig {
     pub theme: String,
     pub autosave_seconds: u32,
     pub default_encoder: String,
+    /// Saved subtitle designs (name → style), reusable across projects.
+    pub subtitle_templates: BTreeMap<String, SubtitleStyle>,
+    /// Folders scanned by the asset library.
+    pub library_dirs: Vec<String>,
+    /// User tags per asset path.
+    pub asset_tags: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for AppConfig {
@@ -47,6 +57,9 @@ impl Default for AppConfig {
             theme: "system".into(),
             autosave_seconds: 60,
             default_encoder: "auto".into(),
+            subtitle_templates: BTreeMap::new(),
+            library_dirs: vec![],
+            asset_tags: BTreeMap::new(),
         }
     }
 }
@@ -79,6 +92,8 @@ pub struct Engine {
     cancel: Arc<AtomicBool>,
     player: Player,
     mix_cache: Option<(u64, Arc<(Vec<f32>, Vec<f32>)>)>,
+    queue: Arc<Mutex<ext::Queue>>,
+    update_status: Arc<Mutex<Value>>,
 }
 
 fn now() -> u64 {
@@ -147,6 +162,8 @@ impl Engine {
             cancel: Arc::new(AtomicBool::new(false)),
             player: Player::new(),
             mix_cache: None,
+            queue: Arc::new(Mutex::new(ext::Queue::default())),
+            update_status: Arc::new(Mutex::new(json!({}))),
         }
     }
 
@@ -311,6 +328,8 @@ impl Engine {
         let json = serde_json::to_vec_pretty(&out).map_err(|e| e.to_string())?;
         let backups = self.data_dir.join("backups").join(&self.project.id);
         crate::files::atomic_write(p, &json, Some(&backups), 10)?;
+        // saved: the crash-recovery copy is no longer needed
+        let _ = std::fs::remove_file(self.data_dir.join("autosave").join(format!("{}.ykproj", self.project.id)));
         self.path = Some(path.into());
         self.dirty = false;
         self.add_recent(path);
@@ -361,8 +380,30 @@ impl Engine {
         })
     }
 
-    /// Dispatch one JSON command.
+    /// Dispatch one JSON command. Afterwards every element is kept inside the video's time range.
     pub fn handle(&mut self, cmd: &Value) -> Result<Value, String> {
+        let mut r = self.handle_inner(cmd);
+        let before = self.project.clone();
+        self.project.clamp_to_bounds();
+        if before != self.project {
+            let fixed = before.items.iter().zip(self.project.items.iter()).filter(|(a, b)| a != b).count();
+            if let Ok(v) = &mut r {
+                if v.get("project").is_some() {
+                    let mut st = self.state();
+                    for (k, val) in v.as_object().cloned().unwrap_or_default() {
+                        if st.get(&k).is_none() {
+                            st[k] = val;
+                        }
+                    }
+                    st["bounds_fixed"] = json!(fixed);
+                    *v = st;
+                }
+            }
+        }
+        r
+    }
+
+    fn handle_inner(&mut self, cmd: &Value) -> Result<Value, String> {
         let c = cmd["cmd"].as_str().ok_or("cmd がありません")?;
         let s = |k: &str| cmd[k].as_str().map(String::from);
         match c {
@@ -852,7 +893,7 @@ impl Engine {
                 Ok(json!({"connected": ok}))
             }
             "bouyomi_voices" => Ok(json!({"voices": voice::bouyomi::VOICES.iter().map(|(id, n)| json!({"id": id, "name": n})).collect::<Vec<_>>()})),
-            _ => Err(format!("unknown command: {c}")),
+            _ => self.handle_ext(c, cmd),
         }
     }
 }

@@ -201,6 +201,55 @@ pub struct Renderer {
     text_cache: Mutex<TextCache>,
     sprites: Mutex<HashMap<u64, Arc<Pixmap>>>,
     backgrounds: Mutex<Option<(String, u32, u32, Arc<Pixmap>)>>,
+    parts: Mutex<HashMap<String, Arc<crate::parts::PartsSet>>>,
+}
+
+/// Rendering switches (vertical shorts draw subtitles themselves).
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOpts {
+    pub subtitles: bool,
+}
+
+impl Default for RenderOpts {
+    fn default() -> Self {
+        RenderOpts { subtitles: true }
+    }
+}
+
+/// On-screen box of a visual item (for direct manipulation in the preview), in output pixels.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct ItemBox {
+    pub id: String,
+    pub kind: String,
+    pub cx: f32,
+    pub cy: f32,
+    pub w: f32,
+    pub h: f32,
+    pub rotation: f32,
+}
+
+/// Placement of a visual item at time t: centre (px), scale multiplier, rotation (deg), opacity.
+pub struct Placement {
+    pub cx: f32,
+    pub cy: f32,
+    pub scale: f32,
+    pub rotation: f32,
+    pub alpha: f32,
+}
+
+pub fn placement(it: &Item, t: f64, wf: f32, hf: f32) -> Option<Placement> {
+    let (bx, by) = it.base_xy()?;
+    let (a, dx, dy, s) = anim_state(it, t);
+    let (x, y, ks, rot, op) = match it.transform_at(t) {
+        Some(k) => (k.x, k.y, k.scale, k.rotation, k.opacity),
+        None => (bx, by, 1.0, 0.0, 1.0),
+    };
+    Some(Placement { cx: x * wf + dx * hf, cy: y * hf + dy * hf, scale: s * ks, rotation: rot, alpha: a * op })
+}
+
+fn placed(iw: f32, ih: f32, pw: f32, phh: f32, pl: &Placement) -> Transform {
+    // source pw×phh pixels → iw×ih, centred at (cx, cy), rotated about the centre
+    Transform::from_row(iw / pw, 0.0, 0.0, ih / phh, -iw / 2.0, -ih / 2.0).post_rotate(pl.rotation).post_translate(pl.cx, pl.cy)
 }
 
 /// Rasterized text (straight RGBA fill + outline coverage), reused across frames.
@@ -270,6 +319,7 @@ impl Renderer {
             text_cache: Mutex::new(TextCache::default()),
             sprites: Mutex::new(HashMap::new()),
             backgrounds: Mutex::new(None),
+            parts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -299,6 +349,7 @@ impl Renderer {
         self.images.lock().unwrap().map.clear();
         self.sprites.lock().unwrap().clear();
         *self.backgrounds.lock().unwrap() = None;
+        self.parts.lock().unwrap().clear();
         self.video.clear();
         self.video_sizes.lock().unwrap().clear();
     }
@@ -325,6 +376,53 @@ impl Renderer {
 
     /// Render a frame at time `t` with output size w×h.
     pub fn render(&self, ctx: &FrameContext, t: f64, w: u32, h: u32) -> Pixmap {
+        self.render_opts(ctx, t, w, h, RenderOpts::default())
+    }
+
+    /// Size of a visual item before its scale animation (output pixels).
+    fn natural_size(&self, it: &Item, hf: f32) -> Option<(f32, f32)> {
+        match &it.kind {
+            ItemKind::Image { path, scale, .. } => {
+                let img = self.image(path)?;
+                let ih = scale * hf;
+                Some((ih * img.width() as f32 / img.height() as f32, ih))
+            }
+            ItemKind::Video { path, scale, .. } => {
+                let ih = (scale * hf).max(2.0);
+                let (vw, vh) = self.video_size(path).unwrap_or((16, 9));
+                Some(((ih * vw as f32 / vh.max(1) as f32).max(2.0), ih))
+            }
+            ItemKind::Telop { text, style } => {
+                let size = style.size * hf;
+                let lines = wrap_text(&kana::display_text(text), 20);
+                let w = lines.iter().map(|l| self.text_width(None, l, size)).fold(0.0, f32::max);
+                Some((w.max(size) + size * 0.2, size * 1.25 * lines.len().max(1) as f32))
+            }
+            _ => None,
+        }
+    }
+
+    /// Boxes of the visual items visible at t (topmost last), for hit-testing in the preview.
+    pub fn item_boxes(&self, project: &Project, t: f64, w: u32, h: u32) -> Vec<ItemBox> {
+        let (wf, hf) = (w as f32, h as f32);
+        let mut v: Vec<&Item> = project.items.iter().filter(|i| i.active(t) && i.base_xy().is_some()).collect();
+        // telops are drawn above images and videos
+        v.sort_by_key(|i| (matches!(i.kind, ItemKind::Telop { .. }), i.layer));
+        v.into_iter()
+            .filter_map(|it| {
+                let pl = placement(it, t, wf, hf)?;
+                let (nw, nh) = self.natural_size(it, hf)?;
+                let kind = match it.kind {
+                    ItemKind::Image { .. } => "image",
+                    ItemKind::Video { .. } => "video",
+                    _ => "telop",
+                };
+                Some(ItemBox { id: it.id.clone(), kind: kind.into(), cx: pl.cx, cy: pl.cy, w: nw * pl.scale, h: nh * pl.scale, rotation: pl.rotation })
+            })
+            .collect()
+    }
+
+    pub fn render_opts(&self, ctx: &FrameContext, t: f64, w: u32, h: u32, opts: RenderOpts) -> Pixmap {
         let mut pm = Pixmap::new(w.max(2), h.max(2)).unwrap();
         let p = ctx.project;
         let hf = h as f32;
@@ -344,13 +442,13 @@ impl Renderer {
         let mut active: Vec<&Item> = p.items.iter().filter(|i| i.active(t)).collect();
         active.sort_by_key(|i| i.layer);
         for it in &active {
-            if let ItemKind::Video { path, x, y, scale, trim, speed, .. } = &it.kind {
-                let (a, dx, dy, s) = anim_state(it, t);
-                let ih = (scale * s * hf).max(2.0);
+            if let ItemKind::Video { path, scale, trim, speed, .. } = &it.kind {
+                let Some(pl) = placement(it, t, wf, hf) else { continue };
+                let a = pl.alpha;
+                let ih = (scale * pl.scale * hf).max(2.0);
                 let (vw, vh) = self.video_size(path).unwrap_or((16, 9));
                 let iw = (ih * vw as f32 / vh.max(1) as f32).max(2.0);
-                let cx = x * wf + dx * hf;
-                let cy = y * hf + dy * hf;
+                let (cx, cy) = (pl.cx, pl.cy);
                 // decode at the drawn size (even, capped) to keep it light
                 let dw = ((iw as u32).min(7680) & !1).max(2);
                 let dh = ((ih as u32).min(4320) & !1).max(2);
@@ -358,7 +456,7 @@ impl Renderer {
                     Some(fr) => {
                         if let Some(mut vp) = Pixmap::new(fr.w, fr.h) {
                             vp.data_mut().copy_from_slice(&fr.rgba);
-                            let tr = Transform::from_row(iw / fr.w as f32, 0.0, 0.0, ih / fr.h as f32, cx - iw / 2.0, cy - ih / 2.0);
+                            let tr = placed(iw, ih, fr.w as f32, fr.h as f32, &pl);
                             let pp = PixmapPaint { opacity: a, quality: FilterQuality::Bilinear, ..Default::default() };
                             pm.draw_pixmap(0, 0, vp.as_ref(), &pp, tr, None);
                         }
@@ -372,15 +470,12 @@ impl Renderer {
                     }
                 }
             }
-            if let ItemKind::Image { path, x, y, scale } = &it.kind {
-                if let Some(img) = self.image(path) {
-                    let (a, dx, dy, s) = anim_state(it, t);
-                    let ih = scale * s * hf;
+            if let ItemKind::Image { path, scale, .. } = &it.kind {
+                if let (Some(img), Some(pl)) = (self.image(path), placement(it, t, wf, hf)) {
+                    let ih = scale * pl.scale * hf;
                     let iw = ih * img.width() as f32 / img.height() as f32;
-                    let cx = x * wf + dx * hf;
-                    let cy = y * hf + dy * hf;
-                    let tr = Transform::from_row(iw / img.width() as f32, 0.0, 0.0, ih / img.height() as f32, cx - iw / 2.0, cy - ih / 2.0);
-                    let pp = PixmapPaint { opacity: a, quality: FilterQuality::Bicubic, ..Default::default() };
+                    let tr = placed(iw, ih, img.width() as f32, img.height() as f32, &pl);
+                    let pp = PixmapPaint { opacity: pl.alpha, quality: FilterQuality::Bicubic, ..Default::default() };
                     pm.draw_pixmap(0, 0, img.as_ref().as_ref(), &pp, tr, None);
                 }
             }
@@ -412,26 +507,34 @@ impl Renderer {
         // telops
         for it in &active {
             if let ItemKind::Telop { text, style } = &it.kind {
-                let (a, dx, dy, s) = anim_state(it, t);
-                let size = style.size * hf * s;
+                let Some(pl) = placement(it, t, wf, hf) else { continue };
+                let size = style.size * hf * pl.scale;
+                if size < 0.5 {
+                    continue;
+                }
                 let lines = wrap_text(&kana::display_text(text), 20);
-                self.draw_text_block(&mut pm, &lines, (style.x * wf + dx * hf, style.y * hf + dy * hf), size, &|_| style.color, style.outline, size * 0.1, a, None);
+                if pl.rotation.abs() < 0.05 {
+                    self.draw_text_block(&mut pm, &lines, (pl.cx, pl.cy), size, &|_| style.color, style.outline, size * 0.1, pl.alpha, None);
+                } else if let Some(mut layer) = Pixmap::new(w.max(2), h.max(2)) {
+                    // rotated: draw on a layer at the centre, then place it rotated
+                    self.draw_text_block(&mut layer, &lines, (wf / 2.0, hf / 2.0), size, &|_| style.color, style.outline, size * 0.1, pl.alpha, None);
+                    let tr = Transform::from_translate(-wf / 2.0, -hf / 2.0).post_rotate(pl.rotation).post_translate(pl.cx, pl.cy);
+                    pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None);
+                }
             }
         }
 
-        // subtitle (with exit animation: fades/drifts out after the line ends)
-        if let Some(it) = speaking {
-            if let Some(line) = it.as_line() {
-                self.draw_subtitle(&mut pm, ctx, it, line, t, 0.0);
+        // screen effects (under the subtitle so it stays readable)
+        let fx: Vec<&Item> = active.iter().copied().filter(|i| matches!(i.kind, ItemKind::Effect { .. })).collect();
+        if !fx.is_empty() {
+            if let Some((sc, dx, dy)) = crate::effects::frame_transform(&fx, t, wf, hf) {
+                crate::effects::apply_transform(&mut pm, sc, dx, dy);
             }
-        } else if let Some(it) = p
-            .items
-            .iter()
-            .filter(|i| i.as_line().is_some() && i.end() <= t && t < i.end() + SUBTITLE_EXIT)
-            .max_by(|a, b| a.end().total_cmp(&b.end()))
-        {
-            let exit = ((t - it.end()) / SUBTITLE_EXIT) as f32;
-            self.draw_subtitle(&mut pm, ctx, it, it.as_line().unwrap(), t, exit);
+            crate::effects::apply(&mut pm, &fx, t, p.settings.fps as f64);
+        }
+
+        if opts.subtitles {
+            self.draw_subtitles(&mut pm, ctx, t);
         }
 
         // scene transitions + titles
@@ -483,6 +586,127 @@ impl Renderer {
                     self.draw_text_block(&mut pm, &[title.clone()], (bx + bw / 2.0, by + size * 0.8), size, &|_| Rgba::WHITE, Rgba(120, 20, 40, 255), size * 0.06, a, None);
                 }
             }
+        }
+        pm
+    }
+
+    /// Subtitle of the line being spoken (with exit animation after it ends).
+    pub fn draw_subtitles(&self, pm: &mut Pixmap, ctx: &FrameContext, t: f64) {
+        let p = ctx.project;
+        let speaking = p.items.iter().filter(|i| i.active(t)).find(|i| i.as_line().is_some());
+        if let Some(it) = speaking {
+            if let Some(line) = it.as_line() {
+                self.draw_subtitle(pm, ctx, it, line, t, 0.0);
+            }
+        } else if let Some(it) = p
+            .items
+            .iter()
+            .filter(|i| i.as_line().is_some() && i.end() <= t && t < i.end() + SUBTITLE_EXIT)
+            .max_by(|a, b| a.end().total_cmp(&b.end()))
+        {
+            let exit = ((t - it.end()) / SUBTITLE_EXIT) as f32;
+            self.draw_subtitle(pm, ctx, it, it.as_line().unwrap(), t, exit);
+        }
+    }
+
+    /// Vertical (shorts) frame w×h: the landscape picture in the middle over a blurred fill,
+    /// with the subtitle moved below the picture.
+    pub fn render_vertical(&self, ctx: &FrameContext, t: f64, w: u32, h: u32) -> Pixmap {
+        let p = ctx.project;
+        let (pw, ph) = (p.settings.width.max(1) as f32, p.settings.height.max(1) as f32);
+        let iw = w;
+        let ih = (((w as f32) * ph / pw) as u32).max(2) & !1;
+        let inner = self.render_opts(ctx, t, iw, ih, RenderOpts { subtitles: false });
+        let mut out = Pixmap::new(w.max(2), h.max(2)).unwrap();
+        out.fill(Color::BLACK);
+        // background: the same picture, scaled to cover, blurred and darkened
+        let cover = (h as f32 / ih as f32).max(w as f32 / iw as f32);
+        let small_w = ((iw as f32 / 12.0) as u32).max(2);
+        let small_h = ((ih as f32 / 12.0) as u32).max(2);
+        if let Some(mut small) = Pixmap::new(small_w, small_h) {
+            let pp = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+            small.draw_pixmap(0, 0, inner.as_ref(), &pp, Transform::from_scale(small_w as f32 / iw as f32, small_h as f32 / ih as f32), None);
+            let sx = iw as f32 * cover / small_w as f32;
+            let sy = ih as f32 * cover / small_h as f32;
+            let tx = (w as f32 - iw as f32 * cover) / 2.0;
+            let ty = (h as f32 - ih as f32 * cover) / 2.0;
+            out.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(sx, 0.0, 0.0, sy, tx, ty), None);
+            if let Some(r) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
+                out.fill_rect(r, &paint(Rgba::BLACK, 0.45), Transform::identity(), None);
+            }
+        }
+        let top = ((h as f32 - ih as f32) / 2.0 - h as f32 * 0.07).max(0.0);
+        out.draw_pixmap(0, top as i32, inner.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        // subtitle on a landscape-sized layer, placed under the picture
+        if let Some(mut layer) = Pixmap::new(iw.max(2), ih.max(2)) {
+            self.draw_subtitles(&mut layer, ctx, t);
+            let below = top + ih as f32 + h as f32 * 0.03;
+            let y = (below - ih as f32 * 0.55).min(h as f32 - ih as f32);
+            out.draw_pixmap(0, y as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        out
+    }
+
+    /// YouTube-style thumbnail: darkened frame, characters drawn big, huge outlined title.
+    pub fn render_thumbnail(&self, ctx: &FrameContext, spec: &ThumbSpec, w: u32, h: u32) -> Pixmap {
+        let p = ctx.project;
+        let (wf, hf) = (w as f32, h as f32);
+        // backdrop without characters / subtitles
+        let mut bare = p.clone();
+        for c in bare.characters.iter_mut() {
+            c.side = Side::Hidden;
+        }
+        bare.items.retain(|i| !matches!(i.kind, ItemKind::Visibility { .. }));
+        let bctx = FrameContext { project: &bare, voices: ctx.voices };
+        let mut pm = self.render_opts(&bctx, spec.t.max(0.0), w, h, RenderOpts { subtitles: false });
+        if let Some(r) = Rect::from_xywh(0.0, 0.0, wf, hf) {
+            pm.fill_rect(r, &paint(Rgba::BLACK, spec.darken.clamp(0.0, 0.9)), Transform::identity(), None);
+        }
+        // characters, large, on the side opposite the title
+        let chars: Vec<&Character> = spec.characters.iter().filter_map(|id| p.character(id)).collect();
+        let n = chars.len().max(1) as f32;
+        for (i, ch) in chars.iter().enumerate() {
+            let mut c = (*ch).clone();
+            c.scale = 0.95;
+            let slot = (i as f32 + 0.5) / n;
+            let x = match spec.layout.as_str() {
+                "right" => wf * (0.05 + 0.4 * slot),
+                "center" => wf * (0.1 + 0.8 * slot),
+                _ => wf * (0.55 + 0.4 * slot),
+            };
+            c.side = Side::Center;
+            let size = c.scale * hf;
+            let mut layer = Pixmap::new(w.max(2), h.max(2)).unwrap();
+            self.draw_character(&mut layer, &c, spec.expression, 'a', if spec.expression == Expression::Surprised { 0.6 } else { 0.0 }, false, false, 0.0);
+            let tr = Transform::from_translate(x - wf / 2.0, hf * 0.08 + size * 0.0);
+            pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, tr, None);
+        }
+        // title
+        if !spec.title.trim().is_empty() {
+            let lines: Vec<String> = spec.title.split('\n').flat_map(|l| wrap_text(l, 8)).take(4).collect();
+            let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
+            let area_w = if spec.layout == "center" { wf * 0.9 } else { wf * 0.56 };
+            let size = (area_w / longest).min(hf * 0.8 / lines.len() as f32 / 1.15).min(hf * 0.22);
+            let cx = match spec.layout.as_str() {
+                "right" => wf * 0.70,
+                "center" => wf * 0.5,
+                _ => wf * 0.30,
+            };
+            let cy = if spec.sub.is_empty() { hf * 0.46 } else { hf * 0.40 };
+            let mut layer = Pixmap::new(w.max(2), h.max(2)).unwrap();
+            // thick white rim outside the dark outline, classic thumbnail look
+            self.draw_text_block(&mut layer, &lines, (wf / 2.0, hf / 2.0), size, &|_| Rgba::WHITE, Rgba::WHITE, size * 0.22, 1.0, None);
+            self.draw_text_block(&mut layer, &lines, (wf / 2.0, hf / 2.0), size, &|_| spec.title_color, spec.outline, size * 0.12, 1.0, None);
+            let tr = Transform::from_translate(-wf / 2.0, -hf / 2.0).post_rotate(spec.tilt.clamp(-30.0, 30.0)).post_translate(cx, cy);
+            pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, tr, None);
+        }
+        if !spec.sub.trim().is_empty() {
+            let size = hf * 0.075;
+            let bh = size * 1.7;
+            if let Some(r) = Rect::from_xywh(0.0, hf - bh - hf * 0.04, wf, bh) {
+                pm.fill_rect(r, &paint(spec.sub_band, spec.sub_band.3 as f32 / 255.0), Transform::identity(), None);
+            }
+            self.draw_text_block(&mut pm, &[spec.sub.clone()], (wf / 2.0, hf - bh / 2.0 - hf * 0.04), size, &|_| Rgba::WHITE, Rgba::BLACK, size * 0.08, 1.0, None);
         }
         pm
     }
@@ -565,6 +789,25 @@ impl Renderer {
         let bounce = if speaking { -open * size * 0.015 } else { 0.0 };
         match &ch.appearance {
             Appearance::Images { dir } => self.draw_image_character(pm, dir, expr, mouth, open, blink, cx, bottom + bounce, size * breathe, ch.side == Side::Left),
+            Appearance::Parts { dir } => {
+                let set = {
+                    let mut m = self.parts.lock().unwrap();
+                    m.entry(dir.clone()).or_insert_with(|| Arc::new(crate::parts::load(dir))).clone()
+                };
+                let pp = PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() };
+                for (i, f) in set.frame(expr, blink, open).iter().enumerate() {
+                    let Some(img) = self.image(&f.to_string_lossy()) else { continue };
+                    let sz = size * breathe;
+                    let scale = sz / img.height() as f32;
+                    // YMM4 parts face right/left as drawn; mirror the left-side character like image sets
+                    let flip = ch.side == Side::Left;
+                    let sx = if flip { -scale } else { scale };
+                    let tx = if flip { cx + img.width() as f32 * scale / 2.0 } else { cx - img.width() as f32 * scale / 2.0 };
+                    let tr = Transform::from_row(sx, 0.0, 0.0, scale, tx, bottom + bounce - sz);
+                    let _ = i;
+                    pm.draw_pixmap(0, 0, img.as_ref().as_ref(), &pp, tr, None);
+                }
+            }
             Appearance::Builtin { hair, accent, skin } => {
                 // render the pose once into a sprite (cached), then place it with the breathing/bounce transform
                 let oq = (open * 8.0).round() / 8.0;

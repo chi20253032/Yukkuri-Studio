@@ -60,7 +60,8 @@ fn line_ids(e: &Engine) -> Vec<String> {
 fn random_item(r: &mut Rng, e: &Engine) -> Value {
     let chars: Vec<String> = e.project.characters.iter().map(|c| c.id.clone()).collect();
     let t = r.f(0.0, 30.0);
-    let (layer, kind) = match r.below(7) {
+    let (layer, kind) = match r.below(8) {
+        7 => (layers::EFFECT, json!({"type":"effect","effect": *r.pick(&["shake","zoom","focus_lines","flash","blur","grayscale","sepia","warm","cool","vignette"]).unwrap(),"strength":r.f(-0.5,1.5)})),
         0 => (layers::TELOP, json!({"type":"telop","text":text(r),"style":TelopStyle::default()})),
         1 => (layers::IMAGE, json!({"type":"image","path":"/nonexistent/img.png","x":r.f(-0.5,1.5),"y":r.f(-0.5,1.5),"scale":r.f(0.0,2.0)})),
         2 => (layers::SCENE, json!({"type":"scene","title":text(r),"transition":"slide_left"})),
@@ -84,7 +85,7 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
         let _ = e.handle(&json!({"cmd":"delete_items","ids":drop,"ripple":false}));
         return "trim".into();
     }
-    let roll = r.below(100);
+    let roll = r.below(130);
     let cmd = match roll {
         0..=24 => json!({"cmd":"add_line","character": r.pick(&chars).cloned().unwrap_or("nobody".into()),"text":text(r),"expression":exprs[r.below(7) as usize],"synth":false,
                          "after": if r.chance(0.3) { r.pick(&lines).cloned() } else { None }}),
@@ -142,7 +143,43 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
         91 => json!({"cmd":"reading","text":text(r)}),
         92 => json!({"cmd":"state"}),
         93 => json!({"cmd":"script_get"}),
-        94 => json!({"cmd": *r.pick(&["nope","", "export_status","chapters","gpu_info"]).unwrap()}),
+        94 => json!({"cmd": *r.pick(&["nope","", "export_status","chapters","gpu_info","templates","export_queue","snap_points","thumbnail_get"]).unwrap()}),
+        // ---- v2 editing ----
+        95..=99 => {
+            let n = 1 + r.below(4);
+            let v: Vec<String> = (0..n).filter_map(|_| r.pick(&all).cloned()).collect();
+            json!({"cmd":"move_items","ids":v,"delta":r.f(-40.0,40.0),"layer_delta": r.below(5) as i64 - 2})
+        }
+        100..=103 => {
+            let n = 1 + r.below(3);
+            let items: Vec<Value> = (0..n).filter_map(|_| r.pick(&all).cloned()).filter_map(|id| e.project.item(&id).map(|i| serde_json::to_value(i).unwrap())).collect();
+            json!({"cmd":"paste_items","items":items,"at":r.f(-5.0,60.0),"synth":false})
+        }
+        104..=106 => json!({"cmd":"split_at","id": r.pick(&all).cloned().unwrap_or_default(),"t": r.f(0.0, 40.0)}),
+        107..=109 => {
+            let v: Vec<String> = (0..1 + r.below(2)).filter_map(|_| r.pick(&all).cloned()).collect();
+            json!({"cmd":"ripple_delete","ids":v})
+        }
+        110..=111 => json!({"cmd":"set_end_lock","length": if r.chance(0.5) { json!(r.f(-5.0, 80.0)) } else { Value::Null }}),
+        112..=115 => json!({"cmd":"set_keyframe","id": r.pick(&all).cloned().unwrap_or_default(),"t": r.f(-2.0,40.0),
+                            "x": r.f(-3.0,4.0),"scale": r.f(-1.0,30.0),"rotation": r.f(-5000.0,5000.0),"opacity": r.f(-1.0,2.0),
+                            "ease": *r.pick(&["linear","ease_in","ease_out","ease_in_out","back","bounce","step","??"]).unwrap()}),
+        116..=118 => json!({"cmd":"keyframe_preset","id": r.pick(&all).cloned().unwrap_or_default(),
+                            "preset": *r.pick(&["zoom_in","zoom_out","pan_left","pan_right","spin","bounce_in","float","clear","nope"]).unwrap()}),
+        119 => json!({"cmd":"delete_keyframe","id": r.pick(&all).cloned().unwrap_or_default(),"local_t": r.f(0.0,5.0),"all": r.chance(0.3)}),
+        120..=121 => json!({"cmd":"auto_expressions","overwrite": r.chance(0.5)}),
+        122 => json!({"cmd":"item_boxes","t": r.f(0.0,40.0),"w": 64,"h": 36}),
+        123 => {
+            let mut th = serde_json::to_value(ThumbSpec::default()).unwrap();
+            th["title"] = json!(text(r));
+            th["characters"] = json!(chars.clone());
+            json!({"cmd":"thumbnail_set","thumbnail":th})
+        }
+        124 => {
+            let mut st = serde_json::to_value(&e.project.settings).unwrap();
+            st["end_lock"] = json!(r.f(-1.0, 50.0));
+            json!({"cmd":"update_settings","settings": st})
+        }
         _ => {
             // rare: real (built-in) synthesis + a tiny render
             if r.chance(0.02) {
@@ -174,6 +211,23 @@ fn check(e: &Engine, seed: u64, i: usize, last: &str) {
     }
     let d = e.project.duration();
     assert!(d.is_finite() && d >= 0.0, "{}", ctx("bad project duration"));
+    // nothing outside the video: content ends by definition at d; markers and spanning items start before it
+    let lock = e.project.settings.end_lock;
+    for it in &e.project.items {
+        if d > 0.0 {
+            assert!(it.start < d + 1e-6, "{}", ctx(&format!("{:?} starts at {} after the end {d}", it.kind, it.start)));
+        }
+        if lock.is_some() && it.as_line().is_none() {
+            assert!(it.end() <= d + 1e-6, "{}", ctx(&format!("{:?} ends at {} past the fixed length {d}", it.kind, it.end())));
+        }
+        assert!(it.keyframes.windows(2).all(|w| w[0].t < w[1].t), "{}", ctx("keyframes not sorted"));
+        for k in &it.keyframes {
+            assert!(k.t >= 0.0 && k.t <= it.duration + 1e-9 && k.opacity >= 0.0 && k.opacity <= 1.0 && k.scale.is_finite(), "{}", ctx(&format!("bad keyframe {k:?}")));
+        }
+        if let ItemKind::Effect { strength, .. } = &it.kind {
+            assert!((0.0..=1.0).contains(strength), "{}", ctx("effect strength out of range"));
+        }
+    }
     // the saved form must load back identically
     let s = serde_json::to_string(&e.project).expect("serialize");
     let back: Project = serde_json::from_str(&s).unwrap_or_else(|err| panic!("{}", ctx(&format!("reload failed: {err}"))));
@@ -218,6 +272,12 @@ fn run(seed: u64, ops: usize) {
                     let a: Vec<String> = e.project.lines().iter().map(|l| l.as_line().unwrap().text.replace('\n', " ").trim().to_string()).collect();
                     let b: Vec<String> = p2.lines().iter().map(|l| l.as_line().unwrap().text.clone()).collect();
                     assert_eq!(a, b, "seed={seed} step={i}: YKScript round trip lost lines\n{script}");
+                    let ka: usize = e.project.items.iter().map(|i| i.keyframes.len()).sum();
+                    let kb: usize = p2.items.iter().map(|i| i.keyframes.len()).sum();
+                    assert_eq!(ka, kb, "seed={seed} step={i}: YKScript round trip lost keyframes\n{script}");
+                    let fa = e.project.items.iter().filter(|i| matches!(i.kind, ItemKind::Effect { .. })).count();
+                    let fb = p2.items.iter().filter(|i| matches!(i.kind, ItemKind::Effect { .. })).count();
+                    assert_eq!(fa, fb, "seed={seed} step={i}: YKScript round trip lost effects\n{script}");
                 }
                 Err(errs) => panic!("seed={seed} step={i}: to_script produced invalid YKScript: {errs:?}\n{script}"),
             }

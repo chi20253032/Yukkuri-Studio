@@ -161,7 +161,11 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                 let a = args(&tokenize(tail)?);
                 match cmd {
                     "project" => {
-                        a.check(&["title", "width", "height", "fps", "gap", "lufs", "ducking", "karaoke", "subtitle", "ruby", "font", "names"])?;
+                        a.check(&["title", "width", "height", "fps", "gap", "lufs", "ducking", "karaoke", "subtitle", "ruby", "font", "names", "length"])?;
+                        if a.kv.contains_key("length") {
+                            let l = a.f("length", 0.0)?;
+                            p.settings.end_lock = (l > 0.0).then_some(l);
+                        }
                         if let Some(name) = a.kv.get("subtitle") {
                             let k = p.settings.subtitle.karaoke;
                             p.settings.subtitle = SubtitleStyle::preset(name);
@@ -197,7 +201,7 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         }
                     }
                     "character" => {
-                        a.check(&["id", "name", "engine", "voice", "speed", "pitch", "volume", "side", "color", "outline", "hair", "accent", "skin", "images", "scale"])?;
+                        a.check(&["id", "name", "engine", "voice", "speed", "pitch", "volume", "side", "color", "outline", "hair", "accent", "skin", "images", "parts", "scale"])?;
                         if !defined_chars {
                             p.characters.clear();
                             defined_chars = true;
@@ -244,7 +248,9 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                             c.outline = v;
                         }
                         c.scale = a.f("scale", c.scale as f64)?.clamp(0.05, 1.5) as f32;
-                        if let Some(dir) = a.kv.get("images") {
+                        if let Some(dir) = a.kv.get("parts") {
+                            c.appearance = Appearance::Parts { dir: dir.clone() };
+                        } else if let Some(dir) = a.kv.get("images") {
                             c.appearance = Appearance::Images { dir: dir.clone() };
                         } else if let Appearance::Builtin { hair, accent, skin } = &mut c.appearance {
                             if let Some(v) = a.color("hair")? {
@@ -362,6 +368,38 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         it.anim_out = if a.kv.contains_key("out") { a.anim("out")? } else { Anim::Fade };
                         p.items.push(it);
                     }
+                    "effect" => {
+                        a.check(&["duration", "strength"])?;
+                        let name = a.pos.first().ok_or("@effect にはエフェクト名が必要です")?;
+                        let effect = EffectKind::parse(name).ok_or(format!(
+                            "不明なエフェクト {name} ({})",
+                            EffectKind::ALL.iter().map(|e| e.name()).collect::<Vec<_>>().join("/")
+                        ))?;
+                        let strength = (a.f("strength", 0.5)? as f32).clamp(0.0, 1.0);
+                        p.items.push(Item::new(layers::EFFECT, cursor, a.f("duration", 1.0)?.max(0.05), ItemKind::Effect { effect, strength }));
+                    }
+                    "key" => {
+                        a.check(&["t", "x", "y", "scale", "rotation", "opacity", "ease"])?;
+                        let it = p.items.iter_mut().rev().find(|i| i.base_xy().is_some()).ok_or("@key の前に @image / @video / @telop が必要です")?;
+                        let (bx, by) = it.base_xy().unwrap();
+                        let prev = it.keyframes.last().copied();
+                        let ease = match a.kv.get("ease") {
+                            Some(e) => Ease::parse(e).ok_or(format!("不明なイージング {e} (linear/ease_in/ease_out/ease_in_out/back/bounce/step)"))?,
+                            None => Ease::EaseInOut,
+                        };
+                        let d = |k: &str, v: f32| a.f(k, v as f64).map(|x| x as f32);
+                        let kf = Keyframe {
+                            t: a.f("t", 0.0)?.max(0.0),
+                            x: d("x", prev.map_or(bx, |k| k.x))?,
+                            y: d("y", prev.map_or(by, |k| k.y))?,
+                            scale: d("scale", prev.map_or(1.0, |k| k.scale))?,
+                            rotation: d("rotation", prev.map_or(0.0, |k| k.rotation))?,
+                            opacity: d("opacity", prev.map_or(1.0, |k| k.opacity))?,
+                            ease,
+                        };
+                        it.keyframes.push(kf);
+                        it.keyframes.sort_by(|a, b| a.t.total_cmp(&b.t));
+                    }
                     "hide" | "show" => {
                         let id = a.pos.first().ok_or(format!("@{cmd} にはキャラクターIDが必要です"))?.clone();
                         let ch = p.characters.iter().find(|c| c.id == id || c.name == id).ok_or(format!("未定義のキャラクター {id}"))?;
@@ -418,8 +456,10 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
     if !errors.is_empty() {
         return Err(errors);
     }
+    p.items.iter_mut().for_each(Item::sanitize);
     p.sort_items();
     p.fit_spanning_items();
+    p.clamp_to_bounds();
     Ok(p)
 }
 
@@ -449,6 +489,9 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
     if (p.settings.line_gap - d.line_gap).abs() > 1e-6 {
         s.push_str(&format!(" gap={}", num(p.settings.line_gap)));
     }
+    if let Some(l) = p.settings.end_lock {
+        s.push_str(&format!(" length={}", num(l)));
+    }
     s.push('\n');
     for c in &p.characters {
         let engine = match c.voice.engine {
@@ -469,6 +512,7 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
         match &c.appearance {
             Appearance::Builtin { hair, accent, skin } => s.push_str(&format!(" hair={} accent={} skin={}", hair.hex(), accent.hex(), skin.hex())),
             Appearance::Images { dir } => s.push_str(&format!(" images={}", q(dir))),
+            Appearance::Parts { dir } => s.push_str(&format!(" parts={}", q(dir))),
         }
         s.push('\n');
     }
@@ -556,12 +600,19 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
                 "@video {} duration={} x={} y={} scale={} trim={} speed={} volume={}{}\n",
                 q(path), num(it.duration), num(*x as f64), num(*y as f64), num(*scale as f64), num(*trim), num(*speed as f64), num(*volume as f64), anims(it, Anim::Fade, Anim::Fade)
             )),
+            ItemKind::Effect { effect, strength } => s.push_str(&format!("@effect {} duration={} strength={}\n", effect.name(), num(it.duration), num(*strength as f64))),
             ItemKind::Visibility { character, visible } => {
                 // skip markers whose character no longer exists (they would make the script invalid)
                 if p.character(character).is_some() {
                     s.push_str(&format!("@{} {}\n", if *visible { "show" } else { "hide" }, character));
                 }
             }
+        }
+        for k in &it.keyframes {
+            s.push_str(&format!(
+                "@key t={} x={} y={} scale={} rotation={} opacity={} ease={}\n",
+                num(k.t), num(k.x as f64), num(k.y as f64), num(k.scale as f64), num(k.rotation as f64), num(k.opacity as f64), k.ease.name()
+            ));
         }
     }
     (s, map)
@@ -621,8 +672,19 @@ pub fn relayout(p: &mut Project, durations: &HashMap<String, f64>) {
         } else {
             let s = map(it.start);
             let e = map(it.end());
+            let old = it.duration;
             it.start = s;
             it.duration = (e - s).max(0.1);
+            // keyframes follow the stretch so the motion keeps its shape
+            if old > 0.0 && !it.keyframes.is_empty() {
+                let f = it.duration / old;
+                for k in it.keyframes.iter_mut() {
+                    k.t = (k.t * f).min(it.duration);
+                }
+            }
+        }
+        if !it.keyframes.is_empty() {
+            it.sanitize();
         }
     }
     p.sort_items();

@@ -27,6 +27,30 @@ pub struct ExportOptions {
     pub normalize_loudness: bool,
     pub write_srt: bool,
     pub write_chapters: bool,
+    /// Vertical 9:16 "shorts" version (picture centred, subtitle below).
+    #[serde(default)]
+    pub vertical: bool,
+}
+
+/// One output frame (RGBA) for the export options.
+pub fn frame_rgba(renderer: &Renderer, ctx: &FrameContext, t: f64, w: u32, h: u32, vertical: bool) -> Vec<u8> {
+    if vertical {
+        to_rgba(&renderer.render_vertical(ctx, t, w, h))
+    } else {
+        to_rgba(&renderer.render(ctx, t, w, h))
+    }
+}
+
+/// Output size for the options (vertical: 9:16 at the requested short side).
+pub fn output_size(project: &Project, opt: &ExportOptions) -> (u32, u32) {
+    let w = opt.width.unwrap_or(project.settings.width);
+    let h = opt.height.unwrap_or(project.settings.height);
+    if opt.vertical {
+        let short = w.min(h).max(2);
+        (short & !1, ((short as f64 * 16.0 / 9.0).round() as u32) & !1)
+    } else {
+        (w & !1, h & !1)
+    }
 }
 
 impl Default for ExportOptions {
@@ -42,6 +66,7 @@ impl Default for ExportOptions {
             normalize_loudness: true,
             write_srt: true,
             write_chapters: true,
+            vertical: false,
         }
     }
 }
@@ -200,8 +225,7 @@ pub fn export(
         return crate::export_android::export(project, voices, renderer, opt, cancel, progress);
     }
     let ff = find_ffmpeg().ok_or("ffmpeg が見つかりません")?;
-    let w = opt.width.unwrap_or(project.settings.width) & !1;
-    let h = opt.height.unwrap_or(project.settings.height) & !1;
+    let (w, h) = output_size(project, opt);
     let fps = opt.fps.unwrap_or(project.settings.fps).max(1);
     let total = ((project.duration() + 0.3) * fps as f64).ceil() as u64;
 
@@ -263,7 +287,7 @@ pub fn export(
             break;
         }
         let end = (f + batch).min(total);
-        let mut frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| to_rgba(&renderer.render(&ctx, i as f64 / fps as f64, w, h))).collect();
+        let mut frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| frame_rgba(renderer, &ctx, i as f64 / fps as f64, w, h, opt.vertical)).collect();
         if use_yuv {
             // GPU colour conversion (RGBA → YUV420p BT.709); CPU fallback per frame
             for fr in frames.iter_mut() {

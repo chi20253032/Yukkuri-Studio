@@ -3,6 +3,10 @@
 pub mod ai;
 pub mod audio;
 pub mod dialog;
+pub mod effects;
+pub mod library;
+pub mod parts;
+pub mod update;
 pub mod engine;
 pub mod export;
 pub mod files;

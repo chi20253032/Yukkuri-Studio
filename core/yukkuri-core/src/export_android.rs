@@ -167,8 +167,9 @@ fn rgba_to_nv12(rgba: &[u8], w: usize, h: usize, out: &mut [u8]) {
 }
 
 pub fn export(project: &Project, voices: &HashMap<String, Voiced>, renderer: &Renderer, opt: &ExportOptions, cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-    let w = (opt.width.unwrap_or(project.settings.width) & !15).max(16) as usize;
-    let h = (opt.height.unwrap_or(project.settings.height) & !1).max(16) as usize;
+    let (ow, oh) = crate::export::output_size(project, opt);
+    let w = (ow & !15).max(16) as usize;
+    let h = (oh & !1).max(16) as usize;
     let fps = opt.fps.unwrap_or(project.settings.fps).max(1);
     let total = ((project.duration() + 0.3) * fps as f64).ceil() as u64;
 
@@ -256,7 +257,7 @@ pub fn export(project: &Project, voices: &HashMap<String, Voiced>, renderer: &Re
                 break;
             }
             let end = (f + batch).min(total);
-            let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| to_rgba(&renderer.render(&ctx, i as f64 / fps as f64, w as u32, h as u32))).collect();
+            let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| crate::export::frame_rgba(renderer, &ctx, i as f64 / fps as f64, w as u32, h as u32, opt.vertical)).collect();
             for (k, fr) in frames.iter().enumerate() {
                 if color == 21 {
                     rgba_to_nv12(fr, w, h, &mut yuv);

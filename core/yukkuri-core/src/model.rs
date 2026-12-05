@@ -48,6 +48,9 @@ pub struct VideoSettings {
     /// Duck BGM while someone speaks (0 = off, 1 = full mute).
     pub ducking: f64,
     pub subtitle: SubtitleStyle,
+    /// Fixed video length (seconds). None = the video ends where the last element ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_lock: Option<f64>,
 }
 
 impl Default for VideoSettings {
@@ -61,6 +64,7 @@ impl Default for VideoSettings {
             target_lufs: -14.0,
             ducking: 0.6,
             subtitle: SubtitleStyle::default(),
+            end_lock: None,
         }
     }
 }
@@ -185,6 +189,10 @@ pub enum Appearance {
     /// User supplied images: `dir/base.png`, `dir/eyes_open.png`, `dir/eyes_closed.png`,
     /// `dir/mouth_{a,i,u,e,o,n}.png`, optional `dir/<expression>/...` overrides.
     Images { dir: String },
+    /// Parts-based portrait (YMM4 / "kitsune" style folder): sub folders such as
+    /// `後` `体` `顔` `髪` `眉` `目` `口` `他` with PNG parts. In `目` and `口` the base frame is
+    /// `00.png` (or the first file) and `00a.png`, `00b.png`... are the blink / mouth-open frames.
+    Parts { dir: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -355,6 +363,69 @@ pub enum ItemKind {
     Video { path: String, x: f32, y: f32, scale: f32, trim: f64, speed: f32, volume: f32 },
     /// Show / hide a character's portrait from this point on (voice and subtitles keep working).
     Visibility { character: String, visible: bool },
+    /// Screen effect over the whole frame while active.
+    Effect { effect: EffectKind, strength: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    Shake,
+    Zoom,
+    FocusLines,
+    Flash,
+    Blur,
+    Grayscale,
+    Sepia,
+    Warm,
+    Cool,
+    Vignette,
+}
+
+impl EffectKind {
+    pub const ALL: [EffectKind; 10] = [
+        EffectKind::Shake,
+        EffectKind::Zoom,
+        EffectKind::FocusLines,
+        EffectKind::Flash,
+        EffectKind::Blur,
+        EffectKind::Grayscale,
+        EffectKind::Sepia,
+        EffectKind::Warm,
+        EffectKind::Cool,
+        EffectKind::Vignette,
+    ];
+    pub fn name(&self) -> &'static str {
+        match self {
+            EffectKind::Shake => "shake",
+            EffectKind::Zoom => "zoom",
+            EffectKind::FocusLines => "focus_lines",
+            EffectKind::Flash => "flash",
+            EffectKind::Blur => "blur",
+            EffectKind::Grayscale => "grayscale",
+            EffectKind::Sepia => "sepia",
+            EffectKind::Warm => "warm",
+            EffectKind::Cool => "cool",
+            EffectKind::Vignette => "vignette",
+        }
+    }
+    pub fn parse(s: &str) -> Option<EffectKind> {
+        EffectKind::ALL.iter().copied().find(|e| e.name() == s)
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            EffectKind::Shake => "揺れ",
+            EffectKind::Zoom => "ズーム",
+            EffectKind::FocusLines => "集中線",
+            EffectKind::Flash => "フラッシュ",
+            EffectKind::Blur => "ぼかし",
+            EffectKind::Grayscale => "モノクロ",
+            EffectKind::Sepia => "セピア",
+            EffectKind::Warm => "暖色",
+            EffectKind::Cool => "寒色",
+            EffectKind::Vignette => "周辺減光",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,11 +439,151 @@ pub struct Item {
     pub anim_in: Anim,
     pub anim_out: Anim,
     pub kind: ItemKind,
+    /// Keyframe animation (times relative to the item start). Applies to images, videos and telops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Keyframe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Back,
+    Bounce,
+    Step,
+}
+
+impl Ease {
+    pub fn parse(s: &str) -> Option<Ease> {
+        Some(match s {
+            "linear" => Ease::Linear,
+            "ease_in" | "in" => Ease::EaseIn,
+            "ease_out" | "out" => Ease::EaseOut,
+            "ease_in_out" | "in_out" | "smooth" => Ease::EaseInOut,
+            "back" => Ease::Back,
+            "bounce" => Ease::Bounce,
+            "step" => Ease::Step,
+            _ => return None,
+        })
+    }
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ease::Linear => "linear",
+            Ease::EaseIn => "ease_in",
+            Ease::EaseOut => "ease_out",
+            Ease::EaseInOut => "ease_in_out",
+            Ease::Back => "back",
+            Ease::Bounce => "bounce",
+            Ease::Step => "step",
+        }
+    }
+    /// Map linear progress 0..1 to eased progress.
+    pub fn apply(&self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            Ease::Linear => x,
+            Ease::EaseIn => x * x * x,
+            Ease::EaseOut => 1.0 - (1.0 - x).powi(3),
+            Ease::EaseInOut => {
+                if x < 0.5 {
+                    4.0 * x * x * x
+                } else {
+                    1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
+                }
+            }
+            Ease::Back => {
+                let (c1, c3) = (1.70158f32, 2.70158f32);
+                1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+            }
+            Ease::Bounce => {
+                let (n, d) = (7.5625f32, 2.75f32);
+                if x < 1.0 / d {
+                    n * x * x
+                } else if x < 2.0 / d {
+                    let x = x - 1.5 / d;
+                    n * x * x + 0.75
+                } else if x < 2.5 / d {
+                    let x = x - 2.25 / d;
+                    n * x * x + 0.9375
+                } else {
+                    let x = x - 2.625 / d;
+                    n * x * x + 0.984375
+                }
+            }
+            Ease::Step => {
+                if x < 1.0 {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
+        }
+    }
+}
+
+/// One keyframe. Position is normalized (0..1 of the frame), scale is a multiplier of the item's own
+/// size, rotation in degrees, opacity 0..1. `ease` shapes the segment that *ends* at this keyframe.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe {
+    pub t: f64,
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub rotation: f32,
+    pub opacity: f32,
+    #[serde(default)]
+    pub ease: Ease,
+}
+
+/// Interpolated transform at item-local time `lt`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KfTransform {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub rotation: f32,
+    pub opacity: f32,
+}
+
+pub fn sample_keyframes(kfs: &[Keyframe], lt: f64) -> Option<KfTransform> {
+    let first = kfs.first()?;
+    let tf = |k: &Keyframe| KfTransform { x: k.x, y: k.y, scale: k.scale, rotation: k.rotation, opacity: k.opacity };
+    if lt <= first.t {
+        return Some(tf(first));
+    }
+    for w in kfs.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        if lt <= b.t {
+            let span = (b.t - a.t).max(1e-9);
+            let e = b.ease.apply(((lt - a.t) / span) as f32);
+            let l = |p: f32, q: f32| p + (q - p) * e;
+            return Some(KfTransform { x: l(a.x, b.x), y: l(a.y, b.y), scale: l(a.scale, b.scale), rotation: l(a.rotation, b.rotation), opacity: l(a.opacity, b.opacity).clamp(0.0, 1.0) });
+        }
+    }
+    Some(tf(kfs.last().unwrap()))
 }
 
 impl Item {
     pub fn new(layer: u32, start: f64, duration: f64, kind: ItemKind) -> Item {
-        Item { id: Uuid::new_v4().to_string(), layer, start, duration, anim_in: Anim::None, anim_out: Anim::None, kind }
+        Item { id: Uuid::new_v4().to_string(), layer, start, duration, anim_in: Anim::None, anim_out: Anim::None, kind, keyframes: vec![] }
+    }
+
+    /// Keyframed transform at absolute time `t` (None when the item has no keyframes).
+    pub fn transform_at(&self, t: f64) -> Option<KfTransform> {
+        sample_keyframes(&self.keyframes, t - self.start)
+    }
+
+    /// Base position / size of a visual item (x, y, size) — used for keyframe defaults and hit testing.
+    pub fn base_xy(&self) -> Option<(f32, f32)> {
+        match &self.kind {
+            ItemKind::Image { x, y, .. } | ItemKind::Video { x, y, .. } => Some((*x, *y)),
+            ItemKind::Telop { style, .. } => Some((style.x, style.y)),
+            _ => None,
+        }
     }
     pub fn end(&self) -> f64 {
         self.start + self.duration
@@ -410,8 +621,24 @@ impl Item {
                 style.x = f32fix(style.x, -1.0, 2.0, 0.5);
                 style.y = f32fix(style.y, -1.0, 2.0, 0.18);
             }
+            ItemKind::Effect { strength, .. } => *strength = f32fix(*strength, 0.0, 1.0, 0.5),
             _ => {}
         }
+        if self.base_xy().is_none() {
+            self.keyframes.clear();
+        }
+        let dur = self.duration;
+        for k in self.keyframes.iter_mut() {
+            k.t = fix(k.t, 0.0, dur, 0.0);
+            k.x = f32fix(k.x, -2.0, 3.0, 0.5);
+            k.y = f32fix(k.y, -2.0, 3.0, 0.5);
+            k.scale = f32fix(k.scale, 0.0, 20.0, 1.0);
+            k.rotation = f32fix(k.rotation, -3600.0, 3600.0, 0.0);
+            k.opacity = f32fix(k.opacity, 0.0, 1.0, 1.0);
+        }
+        self.keyframes.sort_by(|a, b| a.t.total_cmp(&b.t));
+        self.keyframes.dedup_by(|a, b| (a.t - b.t).abs() < 1e-3);
+        self.keyframes.truncate(256);
     }
     pub fn active(&self, t: f64) -> bool {
         t >= self.start && t < self.end()
@@ -434,6 +661,7 @@ pub mod layers {
     pub const BGM: u32 = 5;
     pub const SE: u32 = 6;
     pub const VIDEO: u32 = 7;
+    pub const EFFECT: u32 = 8;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -447,6 +675,48 @@ pub struct Project {
     /// AI co-creation conversation (kept with the project).
     #[serde(default)]
     pub ai_history: Vec<AiTurn>,
+    /// Thumbnail design (YouTube style).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<ThumbSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThumbSpec {
+    /// Frame used as the backdrop.
+    pub t: f64,
+    pub title: String,
+    pub sub: String,
+    pub title_color: Rgba,
+    pub outline: Rgba,
+    pub sub_band: Rgba,
+    /// "left" | "right" | "center": where the big title sits.
+    pub layout: String,
+    /// Characters drawn large in front.
+    pub characters: Vec<String>,
+    pub expression: Expression,
+    /// 0..1 darkening of the backdrop.
+    pub darken: f32,
+    /// Title tilt in degrees.
+    pub tilt: f32,
+}
+
+impl Default for ThumbSpec {
+    fn default() -> Self {
+        ThumbSpec {
+            t: 0.0,
+            title: String::new(),
+            sub: String::new(),
+            title_color: Rgba(255, 236, 60, 255),
+            outline: Rgba(20, 10, 0, 255),
+            sub_band: Rgba(220, 30, 60, 235),
+            layout: "left".into(),
+            characters: vec![],
+            expression: Expression::Surprised,
+            darken: 0.35,
+            tilt: -4.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -471,6 +741,7 @@ impl Project {
             characters: vec![Character::preset_a(), Character::preset_b()],
             items: vec![],
             ai_history: vec![],
+            thumbnail: None,
         }
     }
 
@@ -502,12 +773,74 @@ impl Project {
         self.items.iter_mut().find(|i| i.id == id)
     }
 
-    pub fn duration(&self) -> f64 {
+    /// Where the content ends (every element that has a meaningful length).
+    pub fn content_end(&self) -> f64 {
         self.items
             .iter()
             .filter(|i| !matches!(i.kind, ItemKind::Bgm { .. } | ItemKind::Background { .. } | ItemKind::Visibility { .. }))
             .map(|i| i.end())
             .fold(0.0, f64::max)
+    }
+
+    /// Video length: the fixed length when locked (never shorter than the speech), otherwise the content end.
+    pub fn duration(&self) -> f64 {
+        let c = self.content_end();
+        match self.settings.end_lock {
+            Some(l) if l.is_finite() && l > 0.0 => l.max(self.items.iter().filter(|i| i.as_line().is_some()).map(|i| i.end()).fold(0.0, f64::max)),
+            _ => c,
+        }
+    }
+
+    /// Keep every element inside the video: nothing before 0, markers / spanning items never start
+    /// after the end, and with a fixed length nothing (except speech) runs past it.
+    pub fn clamp_to_bounds(&mut self) {
+        if let Some(l) = self.settings.end_lock {
+            if !l.is_finite() || l <= 0.0 {
+                self.settings.end_lock = None;
+            } else {
+                self.settings.end_lock = Some(l.clamp(0.5, 24.0 * 3600.0));
+            }
+        }
+        for it in self.items.iter_mut() {
+            if !it.start.is_finite() || it.start < 0.0 {
+                it.start = 0.0;
+            }
+        }
+        if let Some(lock) = self.settings.end_lock {
+            let lock = self.duration().max(lock);
+            for it in self.items.iter_mut().filter(|i| i.as_line().is_none()) {
+                if it.start > lock - 0.05 {
+                    it.start = (lock - 0.05).max(0.0);
+                }
+                if it.end() > lock {
+                    it.duration = (lock - it.start).max(0.05);
+                    if !it.keyframes.is_empty() {
+                        it.sanitize();
+                    }
+                }
+            }
+        }
+        let end = self.duration();
+        for it in self.items.iter_mut() {
+            if matches!(it.kind, ItemKind::Bgm { .. } | ItemKind::Background { .. } | ItemKind::Visibility { .. }) && end > 0.0 && it.start >= end {
+                it.start = (end - 0.1).max(0.0);
+            }
+        }
+        self.fit_spanning_items();
+    }
+
+    /// Times an edited element can snap to: 0, the end, every element's start/end and scene markers.
+    pub fn snap_points(&self, exclude: &[String]) -> Vec<f64> {
+        let mut v = vec![0.0, self.duration()];
+        for it in self.items.iter().filter(|i| !exclude.contains(&i.id)) {
+            v.push(it.start);
+            if !matches!(it.kind, ItemKind::Visibility { .. } | ItemKind::Scene { .. }) {
+                v.push(it.end());
+            }
+        }
+        v.sort_by(|a, b| a.total_cmp(b));
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        v
     }
 
     pub fn total_frames(&self) -> u64 {
