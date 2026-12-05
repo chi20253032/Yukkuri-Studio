@@ -177,18 +177,19 @@ private enum class Step { Welcome, Working, Done, Error }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Hero(icon: androidx.compose.ui.graphics.vector.ImageVector?, spin: Boolean) {
+private fun Hero(icon: androidx.compose.ui.graphics.vector.ImageVector?, spin: Boolean, small: Boolean = false) {
     val rot = if (spin) {
         val t = rememberInfiniteTransition()
         t.animateFloat(0f, 360f, infiniteRepeatable(tween(9000, easing = LinearEasing))).value
     } else 0f
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(132.dp)) {
+    val size by animateDpAsState(if (small) 84.dp else 132.dp, MaterialTheme.motionScheme.defaultSpatialSpec())
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size)) {
         Box(Modifier.fillMaxSize().rotate(rot).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.primaryContainer))
         if (icon != null) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(56.dp))
         } else {
             val painter = DesktopPlatform.appIcon()
-            if (painter != null) Image(painter, null, Modifier.size(72.dp))
+            if (painter != null) Image(painter, null, Modifier.size(size * 0.55f))
         }
     }
 }
@@ -198,9 +199,9 @@ private fun Hero(icon: androidx.compose.ui.graphics.vector.ImageVector?, spin: B
 private fun Shell(content: @Composable ColumnScope.() -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 32.dp),
+            Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             content = content,
         )
     }
@@ -227,13 +228,13 @@ fun SetupScreen(src: File, onExit: () -> Unit) {
     AnimatedContent(step, transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = 0.94f)) togetherWith fadeOut(tween(150)) }) { s ->
         when (s) {
             Step.Welcome -> Shell {
-                Hero(null, spin = false)
-                Text("Yukkuri Studio", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                Hero(null, spin = false, small = options)
+                Text("Yukkuri Studio", style = if (options) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
                 Text("バージョン ${Installer.version}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("ゆっくり動画をかんたんに。管理者権限なしでインストールできます。", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!options) Text("ゆっくり動画をかんたんに。管理者権限なしでインストールできます。", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 AnimatedVisibility(options) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh), shape = MaterialTheme.shapes.extraLarge) {
-                        Column(Modifier.padding(20.dp).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp).widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(dir, { dir = it }, label = { Text("インストール先") }, singleLine = true, modifier = Modifier.weight(1f))
                                 FilledTonalIconButton(onClick = { scope.launch { DesktopPlatform.pickDirectory("インストール先")?.let { dir = File(it, Installer.APP).path } } }) {
@@ -396,7 +397,7 @@ fun runInstallerMode(args: Array<String>): Boolean {
         Window(
             onCloseRequest = ::exitApplication,
             title = if (uninstall) "Yukkuri Studio アンインストール" else "Yukkuri Studio セットアップ",
-            state = rememberWindowState(size = DpSize(720.dp, 560.dp), position = WindowPosition(Alignment.Center)),
+            state = rememberWindowState(size = DpSize(720.dp, 640.dp), position = WindowPosition(Alignment.Center)),
             resizable = false,
             icon = DesktopPlatform.appIcon(),
         ) {

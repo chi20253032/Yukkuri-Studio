@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 class InstallerTest {
     @OptIn(ExperimentalTestApi::class)
     @Test
-    fun setupScreens() = runDesktopComposeUiTest(720, 560) {
+    fun setupScreens() = runDesktopComposeUiTest(720, 640) {
         val out = File("build/screenshots").apply { mkdirs() }
         fun shot(name: String) {
             waitForIdle()
@@ -30,6 +30,7 @@ class InstallerTest {
         shot("installer-1")
         onNodeWithText("オプション").performClick()
         onNodeWithText("インストール先").assertExists()
+        onNodeWithText("インストール").assertExists()
         shot("installer-2-options")
     }
 
