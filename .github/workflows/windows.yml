@@ -161,7 +161,11 @@ jobs:
           $bin = "app/composeApp/build/compose/binaries/main-release"
           $msi = Get-ChildItem "$bin/msi" -Filter *.msi | Select-Object -First 1
           # Material 3 Expressive setup: Rust stub + zipped app image + trailer
-          7z a -tzip -mx=7 payload.zip "$bin/app/YukkuriStudio" | Out-Null
+          $img = Get-ChildItem "app/composeApp/build/compose/binaries" -Recurse -Filter YukkuriStudio.exe | Select-Object -First 1
+          if (-not $img) { Get-ChildItem "app/composeApp/build/compose/binaries" -Recurse -Depth 3 | Select-Object FullName | Out-String | Write-Host; throw "app image not found" }
+          Write-Host "app image: $($img.Directory.FullName)"
+          7z a -tzip -mx=7 payload.zip "$($img.Directory.FullName)\*"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed" }
           $stub = [IO.File]::ReadAllBytes("core/target/release/yukkuri-setup.exe")
           $setup = "YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe"
           $out = [IO.File]::Create((Join-Path $PWD $setup))
