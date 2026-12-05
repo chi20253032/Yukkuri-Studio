@@ -77,10 +77,18 @@ fn find_exe(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path().join("YukkuriStudio.exe")).find(|p| p.is_file())
 }
 
-fn fail(msg: &str) -> ! {
+fn log(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("YukkuriStudioSetup.log")) {
+        let _ = writeln!(f, "[setup] {msg}");
+    }
+}
+
+fn fail(msg: &str, silent: bool) -> ! {
     eprintln!("{msg}");
+    log(msg);
     #[cfg(windows)]
-    {
+    if !silent {
         let _ = Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('{}', 'Yukkuri Studio Setup')", msg.replace('\'', "''"))])
             .status();
@@ -90,16 +98,17 @@ fn fail(msg: &str) -> ! {
 
 fn main() {
     let silent = std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("/S") || a == "--silent");
-    let exe = std::env::current_exe().unwrap_or_else(|_| fail("セットアップを開始できませんでした"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| fail("セットアップを開始できませんでした", silent));
     let tmp = std::env::temp_dir().join(format!("YukkuriStudioSetup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
+    log(&format!("extract {} -> {}", exe.display(), tmp.display()));
     if let Err(e) = extract(&exe, &tmp) {
         let _ = std::fs::remove_dir_all(&tmp);
-        fail(&format!("インストーラーが壊れています: {e}"));
+        fail(&format!("インストーラーが壊れています: {e}"), silent);
     }
     let Some(app) = find_exe(&tmp) else {
         let _ = std::fs::remove_dir_all(&tmp);
-        fail("インストーラーの中身が見つかりません");
+        fail("インストーラーの中身が見つかりません", silent);
     };
     let src = app.parent().unwrap().to_path_buf();
     let mut cmd = Command::new(&app);
@@ -107,7 +116,9 @@ fn main() {
     if silent {
         cmd.arg("--silent");
     }
+    log(&format!("launch {}", app.display()));
     let code = cmd.status().map(|s| s.code().unwrap_or(1)).unwrap_or(1);
+    log(&format!("app exited {code}"));
     let _ = std::fs::remove_dir_all(&tmp);
     std::process::exit(code);
 }

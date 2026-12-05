@@ -183,6 +183,7 @@ jobs:
           Write-Host "app is running (pid $($proc.Id))"
           Stop-Process -Id $proc.Id -Force
           # silent per-user install with the new setup (also removes the MSI install above)
+          Remove-Item (Join-Path $env:TEMP "YukkuriStudioSetup.log") -ErrorAction SilentlyContinue
           $p = Start-Process ".\YukkuriStudio-Setup-${{ env.APP_VERSION }}.exe" -ArgumentList "/S" -PassThru
           if (-not $p.WaitForExit(600000)) { Get-Process | Where-Object { $_.Name -match 'Yukkuri|java|msiexec|powershell' } | Format-Table | Out-String | Write-Host; Get-Content (Join-Path $env:TEMP "YukkuriStudioSetup.log") -ErrorAction SilentlyContinue; throw "setup /S timed out" }
           Get-Content (Join-Path $env:TEMP "YukkuriStudioSetup.log") -ErrorAction SilentlyContinue
