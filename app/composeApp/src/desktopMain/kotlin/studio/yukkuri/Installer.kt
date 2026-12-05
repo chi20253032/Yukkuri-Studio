@@ -53,15 +53,40 @@ object Installer {
         return File(res).parentFile?.parentFile
     }
 
-    private fun run(vararg cmd: String): String = runCatching {
-        val p = ProcessBuilder(*cmd).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(nullFile())).start()
-        val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        p.waitFor()
-        out
+    private val logFile = File(System.getProperty("java.io.tmpdir"), "YukkuriStudioSetup.log")
+    fun log(msg: String) = runCatching { logFile.appendText("${java.time.LocalTime.now()} $msg\n", Charsets.UTF_8) }
+
+    /** Runs a command with no stdin, output to a temp file and a hard timeout (a stuck helper must never hang setup). */
+    private fun run(vararg cmd: String, timeoutSec: Long = 90): String = runCatching {
+        val out = File.createTempFile("yk-run", ".txt")
+        try {
+            log("run ${cmd.take(3).joinToString(" ")}")
+            val p = ProcessBuilder(*cmd).redirectErrorStream(true)
+                .redirectInput(ProcessBuilder.Redirect.from(nullFile()))
+                .redirectOutput(out).start()
+            if (!p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) {
+                log("  timed out, killing")
+                p.descendants().forEach { it.destroyForcibly() }
+                p.destroyForcibly()
+            } else log("  exit ${p.exitValue()}")
+            out.readText(Charsets.UTF_8)
+        } finally {
+            out.delete()
+        }
     }.getOrDefault("")
 
-    private fun ps(script: String): String = run("powershell", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-Command",
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $script")
+    /** PowerShell via a temp .ps1 (UTF-8 BOM); the script's output is written as UTF-8 to a file and returned. */
+    private fun ps(script: String): String {
+        val f = File.createTempFile("yk-setup", ".ps1")
+        val o = File.createTempFile("yk-setup", ".out")
+        return try {
+            f.writeText("\uFEFF& {\n$script\n} *>&1 | Out-File -LiteralPath '${q(o.path)}' -Encoding utf8\n", Charsets.UTF_8)
+            run("powershell", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-File", f.path)
+            o.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+        } finally {
+            f.delete(); o.delete()
+        }
+    }
 
     private fun q(s: String) = s.replace("'", "''")
 
@@ -72,7 +97,7 @@ object Installer {
     ).lines().map { it.trim() }.filter { it.startsWith("{") }
 
     fun removeLegacy(codes: List<String>) {
-        for (c in codes) run("msiexec", "/x", c, "/qb", "/norestart")
+        for (c in codes) run("msiexec", "/x", c, "/qb", "/norestart", timeoutSec = 600)
     }
 
     fun isRunning(dir: File): Boolean {
@@ -355,11 +380,17 @@ fun runInstallerMode(args: Array<String>): Boolean {
     if (src == null && !uninstall) return false
     val appDir = Installer.runningAppDir() ?: File(".").absoluteFile
     if (silent) {
-        if (src != null) {
-            Installer.removeLegacy(Installer.legacyMsiCodes())
-            Installer.install(src, Installer.defaultDir(), desktop = true, startMenu = true) { _, _ -> }
-        } else Installer.uninstall(appDir, keepData = true)
-        return true
+        Installer.log("silent ${if (src != null) "install from $src" else "uninstall"}")
+        val r = runCatching {
+            if (src != null) {
+                val legacy = Installer.legacyMsiCodes()
+                Installer.log("legacy: $legacy")
+                Installer.removeLegacy(legacy)
+                Installer.install(src, Installer.defaultDir(), desktop = true, startMenu = true) { _, _ -> }
+            } else Installer.uninstall(appDir, keepData = true)
+        }
+        Installer.log("silent done: ${r.exceptionOrNull() ?: "ok"}")
+        kotlin.system.exitProcess(if (r.isSuccess) 0 else 1)
     }
     application {
         Window(
