@@ -54,13 +54,13 @@ object Installer {
     }
 
     private fun run(vararg cmd: String): String = runCatching {
-        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.from(nullFile())).start()
         val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText()
         p.waitFor()
         out
     }.getOrDefault("")
 
-    private fun ps(script: String): String = run("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+    private fun ps(script: String): String = run("powershell", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-Command",
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $script")
 
     private fun q(s: String) = s.replace("'", "''")
@@ -138,11 +138,13 @@ object Installer {
         ProcessBuilder(
             "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
             "Wait-Process -Id $pid -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; Remove-Item -LiteralPath '${q(dir.path)}' -Recurse -Force -ErrorAction SilentlyContinue",
-        ).start()
+        ).redirectInput(ProcessBuilder.Redirect.from(nullFile())).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectErrorStream(true).start()
     }
 
+    private fun nullFile() = File(if (System.getProperty("os.name").lowercase().contains("win")) "NUL" else "/dev/null")
+
     fun launch(dir: File) {
-        runCatching { ProcessBuilder(File(dir, "$APP.exe").path).directory(dir).start() }
+        runCatching { ProcessBuilder(File(dir, "$APP.exe").path).directory(dir).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectErrorStream(true).start() }
     }
 }
 
