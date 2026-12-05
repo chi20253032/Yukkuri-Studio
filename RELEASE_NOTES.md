@@ -1,3 +1,6 @@
+## Yukkuri Studio 1.1.5
+- 画質（解像度）の選択肢を FHD / WQHD / 4K / 8K に変更
+
 ## Yukkuri Studio 1.1.4
 
 ### 1.1.4 の変更

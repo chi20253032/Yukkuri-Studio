@@ -67,8 +67,8 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
                 }
                 EnumDropdown("エンコーダー", encoder, encoders, { encoderNames[it] ?: it }, { encoder = it })
                 EnumDropdown(
-                    "解像度", res, listOf("project", "2160", "1440", "1080", "720"),
-                    { if (it == "project") "プロジェクト (${p.settings.width}×${p.settings.height})" else "${it}p" }, { res = it },
+                    "解像度", res, listOf("project", "1080", "1440", "2160", "4320"),
+                    { if (it == "project") "プロジェクト (${p.settings.width}×${p.settings.height})" else mapOf("1080" to "FHD (1080p)", "1440" to "WQHD (1440p)", "2160" to "4K (2160p)", "4320" to "8K (4320p)")[it] ?: it }, { res = it },
                 )
                 EnumDropdown("フレームレート", fps, listOf(24, 30, 60, 120), { "$it fps" }, { fps = it })
                 LabeledSlider("画質 (CRF/CQ: 小さいほど高画質)", crf, 0f..40f) { crf = it }
@@ -347,7 +347,7 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
             Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("プロジェクト名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 EnumDropdown(
-                    "解像度", "${s.width}x${s.height}", listOf("1920x1080", "2560x1440", "3840x2160", "1280x720", "1080x1920", "1080x1080"), { it },
+                    "解像度", "${s.width}x${s.height}", listOf("1920x1080", "2560x1440", "3840x2160", "7680x4320", "1080x1920", "1080x1080"), { mapOf("1920x1080" to "FHD 1920×1080", "2560x1440" to "WQHD 2560×1440", "3840x2160" to "4K 3840×2160", "7680x4320" to "8K 7680×4320", "1080x1920" to "縦型 1080×1920", "1080x1080" to "正方形 1080×1080")[it] ?: it },
                     { v -> val (w, h) = v.split('x').map(String::toInt); s = s.copy(width = w, height = h) },
                 )
                 EnumDropdown("フレームレート", s.fps, listOf(24, 30, 60, 120), { "$it fps" }, { s = s.copy(fps = it) })

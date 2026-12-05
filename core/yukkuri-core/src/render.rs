@@ -352,8 +352,8 @@ impl Renderer {
                 let cx = x * wf + dx * hf;
                 let cy = y * hf + dy * hf;
                 // decode at the drawn size (even, capped) to keep it light
-                let dw = ((iw as u32).min(3840) & !1).max(2);
-                let dh = ((ih as u32).min(2160) & !1).max(2);
+                let dw = ((iw as u32).min(7680) & !1).max(2);
+                let dh = ((ih as u32).min(4320) & !1).max(2);
                 match self.video.frame(path, *trim, *speed, t - it.start, ctx.project.settings.fps as f64, dw, dh) {
                     Some(fr) => {
                         if let Some(mut vp) = Pixmap::new(fr.w, fr.h) {
