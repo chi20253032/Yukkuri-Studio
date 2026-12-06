@@ -59,6 +59,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
     var showTemplates by mutableStateOf(false)
     var showShortcuts by mutableStateOf(false)
     internal var queueJob: Job? = null
+    internal var boxJob: Job? = null
+    var focusEditor: () -> Unit = {}
     var time by mutableStateOf(0.0)
     var playing by mutableStateOf(false)
     var preview by mutableStateOf<ImageBitmap?>(null)

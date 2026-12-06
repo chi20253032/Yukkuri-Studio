@@ -15,7 +15,7 @@ import studio.yukkuri.data.*
 
 /* v2.0 editing features: multi-select, clipboard, snapping, ripple, keyframes, queue, recovery, update, AI 2.0. */
 
-const val APP_VERSION_FALLBACK = "2.1.1"
+const val APP_VERSION_FALLBACK = "2.2.0"
 
 fun AppState.selectedIds(): List<String> = (selection + listOfNotNull(selected)).toList()
 
@@ -97,13 +97,19 @@ fun AppState.duplicateSelection() {
 fun AppState.splitAtPlayhead() {
     val p = project ?: return
     val ids = selectedIds().ifEmpty { p.items.filter { time > it.start + 0.02 && time < it.end - 0.02 && it.kind !is ItemKind.Line }.map { it.id } }
-    val target = ids.mapNotNull { id -> p.items.find { it.id == id } }.filter { time > it.start + 0.02 && time < it.end - 0.02 }
+    val splittable = { it: Item -> it.kind !is ItemKind.Line && it.kind !is ItemKind.Scene && it.kind !is ItemKind.Visibility }
+    val chosen = ids.mapNotNull { id -> p.items.find { it.id == id } }
+    val target = chosen.filter { splittable(it) && time > it.start + 0.06 && time < it.end - 0.06 }
     if (target.isEmpty()) {
-        toast("再生位置にかかっているアイテムを選んでから分割してください")
+        toast(
+            if (chosen.isNotEmpty() && chosen.all { it.kind is ItemKind.Line }) "セリフは「詳細」でテキストの位置を指定して分割してください"
+            else "再生位置にかかっている画像・動画・テロップなどを選んでから分割してください"
+        )
         return
     }
     launch {
-        for (it in target) cmd("split_at", mapOf("id" to str(it.id), "t" to num(time)))
+        // one failing item must not stop the others
+        for (it in target) runCatching { cmd("split_at", mapOf("id" to str(it.id), "t" to num(time))) }
     }
 }
 
@@ -124,7 +130,9 @@ suspend fun AppState.refreshBoxesNow() {
 
 fun AppState.refreshBoxes() {
     if (playing) return
-    launch { refreshBoxesNow() }
+    // quiet background refresh: must not touch the busy indicator or toast errors
+    boxJob?.cancel()
+    boxJob = scopeLaunch { runCatching { refreshBoxesNow() } }
 }
 
 /** Move / scale a visual item from the preview. Items with keyframes get a keyframe at the playhead. */

@@ -63,6 +63,13 @@ pub unsafe extern "C" fn yk_call(json_cmd: *const c_char) -> *mut c_char {
             }
             return r.map(|r| serde_json::to_value(r).unwrap());
         }
+        if let Some(c @ ("ai_generate" | "ai_rewrite" | "ai_youtube" | "library_scan")) = cmd["cmd"].as_str() {
+            let job = {
+                let e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
+                e.ai_prepare(c, &cmd)?
+            };
+            return job();
+        }
         let mut e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
         e.handle(&cmd)
     });

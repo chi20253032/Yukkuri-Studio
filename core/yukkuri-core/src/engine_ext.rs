@@ -361,18 +361,7 @@ impl Engine {
                 }
                 Ok(json!({"dirs": self.config.library_dirs}))
             }
-            "library_scan" => {
-                let mut dirs = self.config.library_dirs.clone();
-                if let Some(p) = &self.path {
-                    if let Some(d) = std::path::Path::new(p).parent() {
-                        dirs.push(d.to_string_lossy().to_string());
-                    }
-                }
-                let all = library::scan(&dirs, &self.config.asset_tags, 5000);
-                let found = library::search(&all, &s("kind").unwrap_or_default(), &s("query").unwrap_or_default());
-                let tags: std::collections::BTreeSet<&String> = all.iter().flat_map(|a| a.tags.iter()).collect();
-                Ok(json!({"assets": found.into_iter().take(1000).collect::<Vec<_>>(), "total": all.len(), "tags": tags}))
-            }
+            "library_scan" => self.ai_prepare(c, cmd)?(),
             "library_tag" => {
                 let path = s("path").ok_or("path が必要です")?;
                 let tags: Vec<String> = serde_json::from_value(cmd["tags"].clone()).unwrap_or_default();
@@ -578,6 +567,37 @@ impl Engine {
             }
             "update_status" => Ok(self.update_status.lock().unwrap().clone()),
             // ---------- AI 2.0 ----------
+            "ai_generate" | "ai_rewrite" | "ai_youtube" => self.ai_prepare(c, cmd)?(),
+            _ => Err(format!("unknown command: {c}")),
+        }
+    }
+}
+
+impl Engine {
+    /// AI commands in two phases: gather everything under the engine lock, then run the network
+    /// call with the lock released (the FFI layer does that so preview/playback never freeze).
+    pub fn ai_prepare(&self, c: &str, cmd: &Value) -> Result<Box<dyn FnOnce() -> Result<Value, String> + Send>, String> {
+        let s = |k: &str| cmd[k].as_str().map(String::from);
+        let ids = |k: &str| -> Vec<String> { serde_json::from_value(cmd[k].clone()).unwrap_or_default() };
+        let cfg = self.config.ai.clone();
+        match c {
+            "library_scan" => {
+                // walking big asset folders can take a while: do it without the engine lock
+                let mut dirs = self.config.library_dirs.clone();
+                if let Some(p) = &self.path {
+                    if let Some(d) = std::path::Path::new(p).parent() {
+                        dirs.push(d.to_string_lossy().to_string());
+                    }
+                }
+                let tags_cfg = self.config.asset_tags.clone();
+                let (kind, query) = (s("kind").unwrap_or_default(), s("query").unwrap_or_default());
+                Ok(Box::new(move || {
+                    let all = library::scan(&dirs, &tags_cfg, 5000);
+                    let found = library::search(&all, &kind, &query);
+                    let tags: std::collections::BTreeSet<&String> = all.iter().flat_map(|a| a.tags.iter()).collect();
+                    Ok(json!({"assets": found.into_iter().take(1000).collect::<Vec<_>>(), "total": all.len(), "tags": tags}))
+                }))
+            }
             "ai_generate" => {
                 let theme = s("theme").filter(|t| !t.trim().is_empty()).ok_or("テーマを入力してください")?;
                 let minutes = cmd["minutes"].as_f64().unwrap_or(3.0).clamp(0.5, 30.0);
@@ -592,8 +612,10 @@ impl Engine {
                 );
                 let opt = ai::AiOptions { staged: minutes >= 4.0, polish: cmd["polish"].as_bool().unwrap_or(false), assets: self.asset_files(), ..Default::default() };
                 let current = script::to_script(&self.project);
-                let r = ai::co_create_ex(&self.config.ai, &[], &current, &msg, &opt, &ai::call_claude)?;
-                Ok(serde_json::to_value(r).unwrap())
+                Ok(Box::new(move || {
+                    let r = ai::co_create_ex(&cfg, &[], &current, &msg, &opt, &ai::call_claude)?;
+                    Ok(serde_json::to_value(r).unwrap())
+                }))
             }
             "ai_rewrite" => {
                 // rewrite only the selected items (their script lines), keep everything else byte-for-byte
@@ -607,8 +629,10 @@ impl Engine {
                     return Err("書き換える範囲を選んでください".into());
                 }
                 let opt = ai::AiOptions { only_lines: lines, ..Default::default() };
-                let r = ai::co_create_ex(&self.config.ai, &[], &current, &instruction, &opt, &ai::call_claude)?;
-                Ok(serde_json::to_value(r).unwrap())
+                Ok(Box::new(move || {
+                    let r = ai::co_create_ex(&cfg, &[], &current, &instruction, &opt, &ai::call_claude)?;
+                    Ok(serde_json::to_value(r).unwrap())
+                }))
             }
             "ai_youtube" => {
                 let script_text = script::to_script(&self.project);
@@ -617,15 +641,17 @@ impl Engine {
                     "次の動画の YouTube 投稿用素材を作ってください。JSON だけを出力してください（説明文なし）。\n\
                      形式: {{\"titles\": [タイトル案5つ（32文字以内）], \"description\": \"概要欄（3〜6行、最後にハッシュタグ3つ）\", \"tags\": [タグ10個], \"thumbnail_texts\": [サムネ用の短い文言5つ（10文字以内）]}}\n\n```\n{script_text}```"
                 );
-                let reply = ai::call_claude(&self.config.ai, "あなたは YouTube のゆっくり動画の投稿担当です。視聴者が思わずクリックしたくなるが誇張しすぎない文言を作ります。", &[ChatMessage { role: "user".into(), content: msg }])?;
-                let mut v = first_json(&reply).ok_or("AI の出力を読めませんでした。もう一度試してください")?;
-                if let Some(d) = v["description"].as_str() {
-                    if !chapters.trim().is_empty() {
-                        v["description"] = json!(format!("{d}\n\n{chapters}"));
+                Ok(Box::new(move || {
+                    let reply = ai::call_claude(&cfg, "あなたは YouTube のゆっくり動画の投稿担当です。視聴者が思わずクリックしたくなるが誇張しすぎない文言を作ります。", &[ChatMessage { role: "user".into(), content: msg }])?;
+                    let mut v = first_json(&reply).ok_or("AI の出力を読めませんでした。もう一度試してください")?;
+                    if let Some(d) = v["description"].as_str() {
+                        if !chapters.trim().is_empty() {
+                            v["description"] = json!(format!("{d}\n\n{chapters}"));
+                        }
                     }
-                }
-                v["chapters"] = json!(chapters);
-                Ok(v)
+                    v["chapters"] = json!(chapters);
+                    Ok(v)
+                }))
             }
             _ => Err(format!("unknown command: {c}")),
         }

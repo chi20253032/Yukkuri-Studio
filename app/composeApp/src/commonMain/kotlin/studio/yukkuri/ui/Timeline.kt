@@ -100,7 +100,7 @@ fun Timeline(state: AppState, modifier: Modifier) {
         }
     }
 
-    Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    Surface(modifier.pressFocus(state), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column {
             TimelineToolbar(state, p)
             Row(Modifier.fillMaxSize()) {
@@ -394,6 +394,16 @@ private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Floa
                         },
                 )
             }
+        }
+    }
+}
+
+/** Any press inside gives keyboard focus back to the editor (so Space / S / Delete work after typing). */
+fun Modifier.pressFocus(state: AppState): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press) state.focusEditor()
         }
     }
 }

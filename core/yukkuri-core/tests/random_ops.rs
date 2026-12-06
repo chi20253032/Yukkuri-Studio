@@ -85,7 +85,7 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
         let _ = e.handle(&json!({"cmd":"delete_items","ids":drop,"ripple":false}));
         return "trim".into();
     }
-    let roll = r.below(130);
+    let roll = r.below(140);
     let cmd = match roll {
         0..=24 => json!({"cmd":"add_line","character": r.pick(&chars).cloned().unwrap_or("nobody".into()),"text":text(r),"expression":exprs[r.below(7) as usize],"synth":false,
                          "after": if r.chance(0.3) { r.pick(&lines).cloned() } else { None }}),
@@ -179,6 +179,46 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
             let mut st = serde_json::to_value(&e.project.settings).unwrap();
             st["end_lock"] = json!(r.f(-1.0, 50.0));
             json!({"cmd":"update_settings","settings": st})
+        }
+        125..=126 => {
+            // built-in look: body / hairstyle / hat (v2.1)
+            let mut c = serde_json::to_value(e.project.characters.first().cloned().unwrap_or_else(Character::preset_a)).unwrap();
+            c["appearance"] = json!({"type":"builtin","hair":[r.below(256),10,10,255],"accent":[10,r.below(256),10,255],"skin":[255,228,205,255],
+                "body": *r.pick(&["manju","chibi","tall"]).unwrap(), "hairstyle": *r.pick(&["bob","long","twintail","ponytail","short"]).unwrap(),
+                "hat": *r.pick(&["ribbon","witch","cat_ears","headband","none"]).unwrap()});
+            c["voice"]["voice"] = json!(*r.pick(&["yukkuri","female","male","child","robot","f1","zzz"]).unwrap());
+            json!({"cmd":"update_character","character":c})
+        }
+        127 => json!({"cmd": *r.pick(&["template_save","template_apply","template_delete"]).unwrap(), "name": *r.pick(&["a","b",""]).unwrap()}),
+        128 => {
+            // mutated YKScript: random line dropped / duplicated / garbage inserted
+            let sc = yukkuri_core::script::to_script(&e.project);
+            let mut lines: Vec<String> = sc.lines().map(String::from).collect();
+            if !lines.is_empty() {
+                let k = r.below(lines.len() as u64) as usize;
+                match r.below(3) {
+                    0 => { lines.remove(k); }
+                    1 => { let l = lines[k].clone(); lines.insert(k, l); }
+                    _ => lines.insert(k, text(r)),
+                }
+            }
+            json!({"cmd":"script_apply","script": lines.join("\n")})
+        }
+        129 => {
+            let d = std::env::temp_dir().join(format!("yk-fuzz-{}.png", std::process::id()));
+            if r.chance(0.5) {
+                json!({"cmd":"character_preview","character": e.project.characters.first().cloned().unwrap_or_else(Character::preset_a),"expression":"happy","path": d,"w": 40,"h": 50})
+            } else {
+                json!({"cmd":"thumbnail_render","path": d,"w": 96,"h": 54})
+            }
+        }
+        130 => {
+            let _ = e.handle(&json!({"cmd":"autosave"}));
+            let list = e.handle(&json!({"cmd":"autosave_list"})).unwrap_or_default();
+            match list["autosaves"].as_array().and_then(|a| a.first()).and_then(|a| a["file"].as_str()) {
+                Some(f) => json!({"cmd":"autosave_restore","file": f}),
+                None => json!({"cmd":"state"}),
+            }
         }
         _ => {
             // rare: real (built-in) synthesis + a tiny render

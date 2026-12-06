@@ -43,7 +43,7 @@ private fun baseScale(it: Item, t: Double): Float {
 fun PreviewOverlay(state: AppState, modifier: Modifier = Modifier) {
     val p = state.project ?: return
     if (state.playing) return
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.pressFocus(state)) {
         val density = LocalDensity.current
         val bw = with(density) { maxWidth.toPx() }
         val bh = with(density) { maxHeight.toPx() }

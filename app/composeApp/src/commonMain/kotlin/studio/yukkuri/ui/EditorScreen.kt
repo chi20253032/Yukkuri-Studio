@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -45,10 +46,17 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     var editCharacter by remember { mutableStateOf<Character?>(null) }
 
     val rootFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
+    // single-key shortcuts only while the editor itself (not a text field / IME) has focus
+    var rootFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        runCatching { rootFocus.requestFocus() }
+        // clicks on the timeline / preview hand keyboard shortcuts back to the editor
+        state.focusEditor = { runCatching { rootFocus.requestFocus() } }
+    }
     Scaffold(
         modifier = Modifier
             .focusRequester(rootFocus)
+            .onFocusChanged { rootFocused = it.isFocused }
             .focusable()
             // any click on the editor (outside text fields) gives keyboard shortcuts back
             .pointerInput(Unit) {
@@ -61,7 +69,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                     }
                 }
             }
-            .onKeyEvent { e -> handleEditorKey(state, e) }
+            .onKeyEvent { e -> rootFocused && handleEditorKey(state, e) }
             .onPreviewKeyEvent { e ->
             state.altHeld = e.isAltPressed
             state.ctrlHeld = e.isCtrlPressed || e.isMetaPressed

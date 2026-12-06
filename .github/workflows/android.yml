@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "2.1.1"
+  APP_VERSION: "2.2.0"
 
 jobs:
   apk:
