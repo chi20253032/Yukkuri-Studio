@@ -15,7 +15,7 @@ import studio.yukkuri.data.*
 
 /* v2.0 editing features: multi-select, clipboard, snapping, ripple, keyframes, queue, recovery, update, AI 2.0. */
 
-const val APP_VERSION_FALLBACK = "2.1.0"
+const val APP_VERSION_FALLBACK = "2.1.1"
 
 fun AppState.selectedIds(): List<String> = (selection + listOfNotNull(selected)).toList()
 
@@ -321,7 +321,7 @@ fun AppState.installUpdate() {
             updateProgress = if (total > 0) done.toFloat() / total else 0f
             if (s["running"]?.jsonPrimitive?.booleanOrNull != true) {
                 updateProgress = null
-                s["error"]?.let { e -> toast("ダウンロード失敗: ${e.jsonPrimitive.content}"); return@launch }
+                s["error"]?.let { e -> toast("アップデートのダウンロードに失敗しました（今のバージョンのまま使えます）: ${e.jsonPrimitive.content}"); return@launch }
                 break
             }
         }

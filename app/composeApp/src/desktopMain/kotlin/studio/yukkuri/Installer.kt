@@ -100,6 +100,31 @@ object Installer {
         for (c in codes) run("msiexec", "/x", c, "/qb", "/norestart", timeoutSec = 600)
     }
 
+    /** Waits (up to [seconds]) for a closing app to release its files — the in-app updater quits right before setup starts. */
+    fun waitUntilClosed(dir: File, seconds: Int = 30): Boolean {
+        repeat(seconds * 2) {
+            if (!isRunning(dir)) return true
+            Thread.sleep(500)
+        }
+        return !isRunning(dir)
+    }
+
+    /** Copy with retries: antivirus scanners and a just-closed app hold files for a moment. */
+    private fun copyRetry(from: File, to: File) {
+        var last: Exception? = null
+        repeat(20) {
+            try {
+                Files.copy(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                return
+            } catch (e: Exception) {
+                last = e
+                Thread.sleep(300)
+            }
+        }
+        log("copy failed: $to: $last")
+        throw IllegalStateException("ファイルを書き込めませんでした: ${to.name}（Yukkuri Studio やウイルス対策ソフトが使用中の可能性があります）", last)
+    }
+
     fun isRunning(dir: File): Boolean {
         val exe = File(dir, "$APP.exe")
         if (!exe.exists()) return false
@@ -109,6 +134,8 @@ object Installer {
     }
 
     fun install(src: File, dir: File, desktop: Boolean, startMenu: Boolean, onProgress: (Float, String) -> Unit) {
+        onProgress(0f, "Yukkuri Studio の終了を待っています")
+        if (!waitUntilClosed(dir)) throw IllegalStateException("Yukkuri Studio が起動中です。終了してからもう一度お試しください。")
         val files = src.walkTopDown().filter { it.isFile }.toList()
         val total = files.sumOf { it.length() }.coerceAtLeast(1)
         // replace an older copy completely (removed files must not linger)
@@ -122,7 +149,7 @@ object Installer {
             val rel = f.relativeTo(src)
             val to = File(dir, rel.path)
             to.parentFile.mkdirs()
-            Files.copy(f.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            copyRetry(f, to)
             done += f.length()
             onProgress(done.toFloat() / total * 0.95f, rel.path)
         }
@@ -264,11 +291,6 @@ fun SetupScreen(src: File, onExit: () -> Unit) {
                     Button(
                         onClick = {
                             val target = File(dir)
-                            if (Installer.isRunning(target)) {
-                                error = "Yukkuri Studio が起動中です。終了してからもう一度お試しください。"
-                                step = Step.Error
-                                return@Button
-                            }
                             step = Step.Working
                             scope.launch {
                                 val r = withContext(Dispatchers.IO) {
@@ -280,7 +302,11 @@ fun SetupScreen(src: File, onExit: () -> Unit) {
                                         Installer.install(src, target, desktop, startMenu) { p, f -> progress = p; current = f }
                                     }
                                 }
-                                r.onSuccess { step = Step.Done }.onFailure { error = it.message ?: it.toString(); step = Step.Error }
+                                r.onSuccess { step = Step.Done }.onFailure {
+                                    Installer.log("install failed: $it")
+                                    error = (it.message ?: it.toString()) + "\n\n詳しい記録: " + File(System.getProperty("java.io.tmpdir"), "YukkuriStudioSetup.log").path
+                                    step = Step.Error
+                                }
                             }
                         },
                         shapes = ButtonDefaults.shapes(),

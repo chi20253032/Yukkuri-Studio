@@ -557,7 +557,10 @@ impl Engine {
             "download_update" => {
                 let url = s("url").ok_or("url が必要です")?;
                 let name = url.rsplit('/').next().unwrap_or("YukkuriStudio-Setup.exe").to_string();
-                let dest = std::env::temp_dir().join(&name).to_string_lossy().to_string();
+                // own folder per attempt: a stale or still-open copy from an earlier attempt can't block this one
+                let dir = std::env::temp_dir().join(format!("YukkuriStudio-update-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let dest = dir.join(&name).to_string_lossy().to_string();
                 let st = self.update_status.clone();
                 *st.lock().unwrap() = json!({"running": true, "done": 0, "total": 0});
                 let d2 = dest.clone();

@@ -77,6 +77,14 @@ pub fn download(url: &str, dest: &str, progress: &dyn Fn(u64, u64)) -> Result<()
         progress(done, total);
     }
     drop(f);
+    if total > 0 && done != total {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("ダウンロードが途中で切れました（{done} / {total} バイト）"));
+    }
+    // Windows: rename fails when the target exists (e.g. a previous update attempt)
+    if std::path::Path::new(dest).exists() {
+        std::fs::remove_file(dest).map_err(|e| format!("前回のインストーラーを削除できません: {e}"))?;
+    }
     std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
 }
 
