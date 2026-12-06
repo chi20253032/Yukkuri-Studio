@@ -868,8 +868,8 @@ impl Project {
         if let Some(lock) = self.settings.end_lock {
             let lock = self.duration().max(lock);
             for it in self.items.iter_mut().filter(|i| i.as_line().is_none()) {
-                if it.start > lock - 0.05 {
-                    it.start = (lock - 0.05).max(0.0);
+                if it.start > lock - 0.1 {
+                    it.start = (lock - 0.1).max(0.0);
                 }
                 if it.end() > lock {
                     it.duration = (lock - it.start).max(0.05);
@@ -937,6 +937,9 @@ impl Project {
                 continue;
             }
             let next = starts.iter().filter(|(l, s)| *l == layer && *s > start).map(|(_, s)| *s).fold(f64::INFINITY, f64::min);
+            // keep the 0.1 s minimum inside the video (never poke past a fixed length)
+            let start = if d - start < 0.1 { (d - 0.1).max(0.0) } else { start };
+            self.items[i].start = start;
             self.items[i].duration = (next.min(d) - start).max(0.1);
         }
     }
