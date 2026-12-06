@@ -201,7 +201,7 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         }
                     }
                     "character" => {
-                        a.check(&["id", "name", "engine", "voice", "speed", "pitch", "volume", "side", "color", "outline", "hair", "accent", "skin", "images", "parts", "scale"])?;
+                        a.check(&["id", "name", "engine", "voice", "speed", "pitch", "volume", "side", "color", "outline", "hair", "accent", "skin", "body", "hairstyle", "hat", "images", "parts", "scale"])?;
                         if !defined_chars {
                             p.characters.clear();
                             defined_chars = true;
@@ -252,7 +252,16 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                             c.appearance = Appearance::Parts { dir: dir.clone() };
                         } else if let Some(dir) = a.kv.get("images") {
                             c.appearance = Appearance::Images { dir: dir.clone() };
-                        } else if let Appearance::Builtin { hair, accent, skin } = &mut c.appearance {
+                        } else if let Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } = &mut c.appearance {
+                            if let Some(v) = a.kv.get("body") {
+                                *body = BodyType::parse(v).ok_or_else(|| format!("body は {} のどれかです", BodyType::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
+                            }
+                            if let Some(v) = a.kv.get("hairstyle") {
+                                *hairstyle = HairStyle::parse(v).ok_or_else(|| format!("hairstyle は {} のどれかです", HairStyle::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
+                            }
+                            if let Some(v) = a.kv.get("hat") {
+                                *hat = Hat::parse(v).ok_or_else(|| format!("hat は {} のどれかです", Hat::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
+                            }
                             if let Some(v) = a.color("hair")? {
                                 *hair = v;
                             }
@@ -510,7 +519,15 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
             c.id, q(&c.name), engine, q(&c.voice.voice), c.voice.speed, c.voice.pitch, c.voice.volume, side, c.color.hex(), c.outline.hex(), num(c.scale as f64)
         ));
         match &c.appearance {
-            Appearance::Builtin { hair, accent, skin } => s.push_str(&format!(" hair={} accent={} skin={}", hair.hex(), accent.hex(), skin.hex())),
+            Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } => s.push_str(&format!(
+                " hair={} accent={} skin={} body={} hairstyle={} hat={}",
+                hair.hex(),
+                accent.hex(),
+                skin.hex(),
+                body.name(),
+                hairstyle.name(),
+                hat.name()
+            )),
             Appearance::Images { dir } => s.push_str(&format!(" images={}", q(dir))),
             Appearance::Parts { dir } => s.push_str(&format!(" parts={}", q(dir))),
         }

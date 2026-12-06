@@ -181,11 +181,70 @@ pub enum Side {
     Hidden,
 }
 
+/// Body template of the built-in character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyType {
+    /// Head only ("yukkuri" manju)
+    #[default]
+    Manju,
+    /// Big head, small body
+    Chibi,
+    /// Two-heads-tall
+    Tall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairStyle {
+    #[default]
+    Bob,
+    Long,
+    Twintail,
+    Ponytail,
+    Short,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hat {
+    #[default]
+    Ribbon,
+    Witch,
+    CatEars,
+    Headband,
+    None,
+}
+
+macro_rules! names {
+    ($t:ty { $($v:ident = $n:literal / $l:literal),* $(,)? }) => {
+        impl $t {
+            pub const ALL: &'static [$t] = &[$(<$t>::$v),*];
+            pub fn name(self) -> &'static str { match self { $(<$t>::$v => $n),* } }
+            pub fn label(self) -> &'static str { match self { $(<$t>::$v => $l),* } }
+            pub fn parse(s: &str) -> Option<$t> { match s { $($n => Some(<$t>::$v),)* _ => None } }
+        }
+    };
+}
+names!(BodyType { Manju = "manju" / "ゆっくり（頭だけ）", Chibi = "chibi" / "ちびキャラ", Tall = "tall" / "2頭身" });
+names!(HairStyle { Bob = "bob" / "ボブ", Long = "long" / "ロング", Twintail = "twintail" / "ツインテール", Ponytail = "ponytail" / "ポニーテール", Short = "short" / "ショート" });
+names!(Hat { Ribbon = "ribbon" / "リボン", Witch = "witch" / "魔女帽子", CatEars = "cat_ears" / "ネコ耳", Headband = "headband" / "カチューシャ", None = "none" / "なし" });
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Appearance {
     /// Procedurally drawn original round character.
-    Builtin { hair: Rgba, accent: Rgba, skin: Rgba },
+    Builtin {
+        hair: Rgba,
+        accent: Rgba,
+        skin: Rgba,
+        #[serde(default)]
+        body: BodyType,
+        #[serde(default)]
+        hairstyle: HairStyle,
+        #[serde(default)]
+        hat: Hat,
+    },
     /// User supplied images: `dir/base.png`, `dir/eyes_open.png`, `dir/eyes_closed.png`,
     /// `dir/mouth_{a,i,u,e,o,n}.png`, optional `dir/<expression>/...` overrides.
     Images { dir: String },
@@ -216,7 +275,7 @@ impl Character {
             id: "reimu".into(),
             name: "霊夢".into(),
             voice: VoiceSpec { voice: "f1".into(), ..Default::default() },
-            appearance: Appearance::Builtin { hair: Rgba(70, 40, 30, 255), accent: Rgba(220, 30, 50, 255), skin: Rgba(255, 228, 205, 255) },
+            appearance: Appearance::Builtin { hair: Rgba(70, 40, 30, 255), accent: Rgba(220, 30, 50, 255), skin: Rgba(255, 228, 205, 255), body: BodyType::Manju, hairstyle: HairStyle::Bob, hat: Hat::Ribbon },
             side: Side::Right,
             color: Rgba(255, 255, 255, 255),
             outline: Rgba(200, 20, 40, 255),
@@ -228,8 +287,8 @@ impl Character {
         Character {
             id: "marisa".into(),
             name: "魔理沙".into(),
-            voice: VoiceSpec { voice: "f1".into(), pitch: 90, speed: 105, ..Default::default() },
-            appearance: Appearance::Builtin { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255) },
+            voice: VoiceSpec { voice: "f1".into(), pitch: 92, speed: 105, ..Default::default() },
+            appearance: Appearance::Builtin { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255), body: BodyType::Manju, hairstyle: HairStyle::Long, hat: Hat::Witch },
             side: Side::Left,
             color: Rgba(255, 220, 50, 255),
             outline: Rgba(60, 40, 0, 255),

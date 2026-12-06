@@ -264,6 +264,10 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         core.call("preview_voice", mapOf("character" to str(inputCharacter), "text" to str(text)))
     }
 
+    fun previewCharacterVoice(c: Character) = launch("試聴中…") {
+        core.call("preview_voice", mapOf("character_def" to enc(c), "text" to str("こんにちは、${c.name}です。ゆっくりしていってね！")))
+    }
+
     fun updateItem(item: Item, synth: Boolean = false) = run("update_item", mapOf("item" to enc(item), "synth" to bool(synth)))
     fun addItem(item: Item) = run("add_item", mapOf("item" to enc(item)))
     fun deleteSelected() {

@@ -15,7 +15,7 @@ import studio.yukkuri.data.*
 
 /* v2.0 editing features: multi-select, clipboard, snapping, ripple, keyframes, queue, recovery, update, AI 2.0. */
 
-const val APP_VERSION_FALLBACK = "2.0.0"
+const val APP_VERSION_FALLBACK = "2.1.0"
 
 fun AppState.selectedIds(): List<String> = (selection + listOfNotNull(selected)).toList()
 

@@ -1,6 +1,7 @@
 package studio.yukkuri.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -279,9 +280,14 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
                         { mapOf("f1" to "女性1（ゆっくり）", "f2" to "女性2", "m1" to "男性1", "m2" to "男性2", "r1" to "ロボット", "imd1" to "中性", "dvd" to "機械", "jgr" to "特殊")[it] ?: it },
                         { c = c.copy(voice = c.voice.copy(voice = it)) },
                     )
+                } else if (c.voice.engine == VoiceEngineKind.Builtin) {
+                    val ids = BUILTIN_VOICES.map { it.first }
+                    val cur = c.voice.voice.takeIf { it in ids } ?: "yukkuri"
+                    EnumDropdown("声", cur, ids, { id -> BUILTIN_VOICES.first { it.first == id }.second }, { c = c.copy(voice = c.voice.copy(voice = it)) })
                 } else {
                     OutlinedTextField(c.voice.voice, { c = c.copy(voice = c.voice.copy(voice = it)) }, label = { Text("話者 ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
+                TextButton(onClick = { state.previewCharacterVoice(c) }) { Icon(Icons.Filled.Hearing, null); Spacer(Modifier.width(6.dp)); Text("この声で試聴") }
                 LabeledSlider("話速", c.voice.speed.toFloat(), 50f..300f) { c = c.copy(voice = c.voice.copy(speed = it.toInt())) }
                 LabeledSlider("高さ", c.voice.pitch.toFloat(), 50f..200f) { c = c.copy(voice = c.voice.copy(pitch = it.toInt())) }
                 LabeledSlider("音量", c.voice.volume.toFloat(), 0f..200f) { c = c.copy(voice = c.voice.copy(volume = it.toInt())) }
@@ -292,8 +298,21 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
                 ColorField("字幕の縁取り色 / テーマ色", c.outline) { c = c.copy(outline = it) }
                 when (val a = c.appearance) {
                     is Appearance.Builtin -> {
+                        BuiltinPreview(state, c)
+                        Text("テンプレート", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "霊夢風" to Appearance.Builtin(Rgba(70, 40, 30), Rgba(220, 30, 50), Rgba(255, 228, 205), a.body, HairStyle.Bob, Hat.Ribbon),
+                                "魔理沙風" to Appearance.Builtin(Rgba(250, 215, 90), Rgba(30, 30, 40), Rgba(255, 228, 205), a.body, HairStyle.LongHair, Hat.Witch),
+                                "ネコ" to Appearance.Builtin(Rgba(120, 170, 230), Rgba(80, 120, 220), Rgba(255, 228, 205), a.body, HairStyle.Twintail, Hat.CatEars),
+                                "元気" to Appearance.Builtin(Rgba(110, 70, 40), Rgba(230, 120, 40), Rgba(255, 228, 205), a.body, HairStyle.Ponytail, Hat.Headband),
+                            ).forEach { (label, ap) -> SuggestionChip(onClick = { c = c.copy(appearance = ap) }, label = { Text(label) }) }
+                        }
+                        EnumDropdown("体型", a.body, BodyType.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(body = it)) })
+                        EnumDropdown("髪型", a.hairstyle, HairStyle.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(hairstyle = it)) })
+                        EnumDropdown("頭の飾り", a.hat, Hat.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(hat = it)) })
                         ColorField("髪の色", a.hair) { c = c.copy(appearance = a.copy(hair = it)) }
-                        ColorField("リボンの色", a.accent) { c = c.copy(appearance = a.copy(accent = it)) }
+                        ColorField("服・リボンの色", a.accent) { c = c.copy(appearance = a.copy(accent = it)) }
                         ColorField("肌の色", a.skin) { c = c.copy(appearance = a.copy(skin = it)) }
                         OutlinedButton(onClick = {
                             state.launch { state.platform.pickDirectory("立ち絵フォルダ（base.png, eyes_open.png, mouth_a.png …）")?.let { c = c.copy(appearance = Appearance.Images(it)) } }
@@ -546,4 +565,33 @@ fun RelinkDialog(state: AppState) {
             }
         },
     )
+}
+
+
+/** Live preview of the built-in character while editing (rendered by the core). */
+@Composable
+private fun BuiltinPreview(state: AppState, c: Character) {
+    var img by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var expr by remember { mutableStateOf(Expression.Normal) }
+    val path = remember { state.platform.dataDir().trimEnd('/', '\\') + "/character_preview.png" }
+    LaunchedEffect(c.appearance, expr) {
+        kotlinx.coroutines.delay(120)
+        runCatching {
+            state.core.call("character_preview", mapOf("character" to enc(c), "expression" to str(enc(expr).jsonPrimitive.content), "path" to str(path), "w" to num(280), "h" to num(350)))
+            img = state.platform.loadImage(path)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.layout.Box(Modifier.size(140.dp, 175.dp), contentAlignment = Alignment.Center) {
+            img?.let { androidx.compose.foundation.Image(it, "プレビュー", Modifier.fillMaxSize()) }
+        }
+        Column(Modifier.padding(start = 8.dp)) {
+            Text("表情を試す", style = MaterialTheme.typography.labelMedium)
+            Expression.entries.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    row.forEach { e -> FilterChip(selected = expr == e, onClick = { expr = e }, label = { Text(e.label) }) }
+                }
+            }
+        }
+    }
 }

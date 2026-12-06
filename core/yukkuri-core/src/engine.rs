@@ -681,11 +681,18 @@ impl Engine {
             "reading" => Ok(json!({"reading": kana::to_reading(&s("text").unwrap_or_default())})),
             "preview_voice" => {
                 // synthesize & play a single line without touching the project
-                let ch_id = s("character").unwrap_or_default();
-                let ch = self.project.character(&ch_id).cloned().unwrap_or_else(Character::preset_a);
+                // an unsaved character (dialog) can be passed whole
+                let ch = match cmd.get("character_def").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value::<Character>(v.clone()).map_err(|e| e.to_string())?,
+                    None => {
+                        let ch_id = s("character").unwrap_or_default();
+                        self.project.character(&ch_id).cloned().unwrap_or_else(Character::preset_a)
+                    }
+                };
                 let line = Line { character: ch.id.clone(), text: s("text").unwrap_or_default(), reading: None, expression: Expression::Normal, speed: None, pitch: None, volume: None, emphasis: vec![] };
                 let v = voice::synth_line(&self.config.engines, &ch, &line)?;
-                let samples = v.clip.samples.clone();
+                // play at the mixer rate (engines return 22–24 kHz clips)
+                let samples = v.clip.resample(audio::MIX_RATE).samples;
                 self.player.play(Arc::new((samples.clone(), samples)), audio::MIX_RATE, 0.0)?;
                 Ok(json!({"duration": v.clip.duration(), "engine": v.engine}))
             }

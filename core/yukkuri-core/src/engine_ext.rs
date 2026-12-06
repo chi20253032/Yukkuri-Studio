@@ -534,6 +534,22 @@ impl Engine {
                 }
                 Ok(serde_json::to_value(crate::update::check(&cur, &platform)?).unwrap())
             }
+            "character_preview" => {
+                // PNG of a built-in look for the character dialog
+                let c: Character = serde_json::from_value(cmd["character"].clone()).map_err(|e| e.to_string())?;
+                let Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } = c.appearance else {
+                    return Err("内蔵キャラクターではありません".into());
+                };
+                let expr = s("expression").and_then(|e| serde_json::from_value(json!(e)).ok()).unwrap_or_default();
+                let look = crate::render::BuiltinLook { hair, accent, skin, body, hairstyle, hat };
+                let w = cmd["w"].as_u64().unwrap_or(280).clamp(16, 2048) as u32;
+                let h = cmd["h"].as_u64().unwrap_or(350).clamp(16, 2048) as u32;
+                let pm = crate::render::builtin_preview(&look, expr, w, h);
+                let path = s("path").ok_or("path が必要です")?;
+                let img = image::RgbaImage::from_raw(w, h, crate::render::to_rgba(&pm)).ok_or("画像を作れませんでした")?;
+                img.save(&path).map_err(|e| e.to_string())?;
+                Ok(json!({"path": path}))
+            }
             "update_check_result" => Ok(match self.update_check.lock().unwrap().clone() {
                 Some(v) => json!({"done": true, "result": v}),
                 None => json!({"done": false}),

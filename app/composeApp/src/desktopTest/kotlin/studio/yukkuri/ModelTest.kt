@@ -74,4 +74,14 @@ class ModelTest {
         val again = YkJson.decodeFromString(Project.serializer(), YkJson.encodeToString(Project.serializer(), p))
         assertEquals(p, again)
     }
+
+    @Test
+    fun builtinLookDecodesWithAndWithoutNewFields() {
+        val old = YkJson.decodeFromString(Appearance.serializer(), """{"type":"builtin","hair":[1,2,3,255],"accent":[4,5,6,255],"skin":[7,8,9,255]}""")
+        assertEquals(BodyType.Manju, (old as Appearance.Builtin).body)
+        val new = YkJson.decodeFromString(Appearance.serializer(), """{"type":"builtin","hair":[1,2,3,255],"accent":[4,5,6,255],"skin":[7,8,9,255],"body":"chibi","hairstyle":"long","hat":"cat_ears"}""") as Appearance.Builtin
+        assertEquals(BodyType.Chibi, new.body)
+        assertEquals(HairStyle.LongHair, new.hairstyle)
+        assertEquals(Hat.CatEars, new.hat)
+    }
 }

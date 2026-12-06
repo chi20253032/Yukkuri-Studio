@@ -140,9 +140,44 @@ enum class Side {
 }
 
 @Serializable
+enum class BodyType(val label: String) {
+    @SerialName("manju") Manju("ゆっくり（頭だけ）"),
+    @SerialName("chibi") Chibi("ちびキャラ"),
+    @SerialName("tall") Tall("2頭身"),
+}
+
+@Serializable
+enum class HairStyle(val label: String) {
+    @SerialName("bob") Bob("ボブ"),
+    @SerialName("long") LongHair("ロング"),
+    @SerialName("twintail") Twintail("ツインテール"),
+    @SerialName("ponytail") Ponytail("ポニーテール"),
+    @SerialName("short") Short("ショート"),
+}
+
+@Serializable
+enum class Hat(val label: String) {
+    @SerialName("ribbon") Ribbon("リボン"),
+    @SerialName("witch") Witch("魔女帽子"),
+    @SerialName("cat_ears") CatEars("ネコ耳"),
+    @SerialName("headband") Headband("カチューシャ"),
+    @SerialName("none") None("なし"),
+}
+
+/** Voices of the built-in synthesizer (id → label). */
+val BUILTIN_VOICES = listOf("yukkuri" to "ゆっくり", "female" to "女性", "male" to "男性", "child" to "子供", "robot" to "ロボット")
+
+@Serializable
 sealed class Appearance {
     @Serializable @SerialName("builtin")
-    data class Builtin(val hair: Rgba, val accent: Rgba, val skin: Rgba) : Appearance()
+    data class Builtin(
+        val hair: Rgba,
+        val accent: Rgba,
+        val skin: Rgba,
+        val body: BodyType = BodyType.Manju,
+        val hairstyle: HairStyle = HairStyle.Bob,
+        val hat: Hat = Hat.Ribbon,
+    ) : Appearance()
 
     @Serializable @SerialName("images")
     data class Images(val dir: String) : Appearance()

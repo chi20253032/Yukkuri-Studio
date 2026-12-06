@@ -808,25 +808,27 @@ impl Renderer {
                     pm.draw_pixmap(0, 0, img.as_ref().as_ref(), &pp, tr, None);
                 }
             }
-            Appearance::Builtin { hair, accent, skin } => {
+            Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } => {
                 // render the pose once into a sprite (cached), then place it with the breathing/bounce transform
                 let oq = (open * 8.0).round() / 8.0;
                 let key = {
                     use std::hash::{Hash, Hasher};
                     let mut hs = std::collections::hash_map::DefaultHasher::new();
                     (hair.0, hair.1, hair.2, accent.0, accent.1, accent.2, skin.0, skin.1, skin.2).hash(&mut hs);
+                    (body, hairstyle, hat).hash(&mut hs);
                     (expr.name(), mouth, (oq * 8.0) as u8, blink, size.to_bits()).hash(&mut hs);
                     hs.finish()
                 };
                 let sw = (size * 1.4).ceil().max(4.0) as u32;
-                let sh = (size * 1.35).ceil().max(4.0) as u32;
+                let sh = (size * 1.75).ceil().max(4.0) as u32;
                 let sprite = {
                     let hit = self.sprites.lock().unwrap().get(&key).cloned();
                     match hit {
                         Some(sp) => sp,
                         None => {
                             let mut sp = Pixmap::new(sw, sh).unwrap();
-                            draw_builtin_character(&mut sp, *hair, *accent, *skin, expr, mouth, oq, blink, sw as f32 / 2.0, sh as f32 - size * 0.02, size, 1.0, false);
+                            let look = BuiltinLook { hair: *hair, accent: *accent, skin: *skin, body: *body, hairstyle: *hairstyle, hat: *hat };
+                            draw_builtin(&mut sp, &look, expr, mouth, oq, blink, sw as f32 / 2.0, sh as f32 - size * 0.02, size);
                             let sp = Arc::new(sp);
                             let mut m = self.sprites.lock().unwrap();
                             if m.len() > 400 {
@@ -839,7 +841,10 @@ impl Renderer {
                 };
                 // anchor: bottom-centre of the sprite = (cx, bottom + bounce); breathe stretches vertically
                 let base_y = bottom + bounce + size * 0.02;
-                let tr = Transform::from_row(1.0, 0.0, 0.0, breathe, cx - sw as f32 / 2.0, base_y - sh as f32 * breathe);
+                // a slight stretch while talking reads as the head "bobbing" with the voice
+                let sy = breathe * (1.0 + 0.012 * oq);
+                let sxx = 1.0 - 0.006 * oq;
+                let tr = Transform::from_row(sxx, 0.0, 0.0, sy, cx - sw as f32 * sxx / 2.0, base_y - sh as f32 * sy);
                 let pp = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
                 pm.draw_pixmap(0, 0, sprite.as_ref().as_ref(), &pp, tr, None);
             }
@@ -1193,7 +1198,8 @@ impl Default for Renderer {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_builtin_character(pm: &mut Pixmap, hair: Rgba, accent: Rgba, skin: Rgba, expr: Expression, mouth: char, open: f32, blink: bool, cx: f32, bottom: f32, size: f32, breathe: f32, _flip: bool) {
+fn draw_head(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: char, open: f32, blink: bool, cx: f32, bottom: f32, size: f32, breathe: f32, shadow: bool) {
+    let (hair, accent, skin) = (look.hair, look.accent, look.skin);
     let r = size * 0.5;
     let face_cy = bottom - r * 0.98 * breathe;
     let rx = r * 1.02;
@@ -1203,7 +1209,8 @@ fn draw_builtin_character(pm: &mut Pixmap, hair: Rgba, accent: Rgba, skin: Rgba,
     let mut stroke = Stroke { width: line_w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
 
     // shadow
-    if let Some(sh) = PathBuilder::from_oval(Rect::from_xywh(cx - rx * 0.9, bottom - r * 0.08, rx * 1.8, r * 0.14).unwrap()) {
+    if !shadow {
+    } else if let Some(sh) = PathBuilder::from_oval(Rect::from_xywh(cx - rx * 0.9, bottom - r * 0.08, rx * 1.8, r * 0.14).unwrap()) {
         pm.fill_path(&sh, &paint(Rgba(0, 0, 0, 70), 1.0), FillRule::Winding, Transform::identity(), None);
     }
     // face (manju shape: slightly flat bottom)
@@ -1267,7 +1274,8 @@ fn draw_builtin_character(pm: &mut Pixmap, hair: Rgba, accent: Rgba, skin: Rgba,
         pm.stroke_path(&hp, &paint(outline, 1.0), &stroke, Transform::identity(), None);
     }
     // side locks
-    for s in [-1.0f32, 1.0] {
+    for s in if look.hairstyle == HairStyle::Short { &[][..] } else { &[-1.0f32, 1.0][..] } {
+        let s = *s;
         let mut lb = PathBuilder::new();
         let x0 = cx + s * rx * 0.98;
         lb.move_to(x0, face_cy - ry * 0.2);
@@ -1280,7 +1288,7 @@ fn draw_builtin_character(pm: &mut Pixmap, hair: Rgba, accent: Rgba, skin: Rgba,
         }
     }
     // ribbon accessory
-    {
+    if look.hat == Hat::Ribbon {
         let bx = cx + rx * 0.35;
         let byy = ht + ry * 0.12;
         let bw = rx * 0.42;
@@ -1472,9 +1480,326 @@ fn draw_builtin_character(pm: &mut Pixmap, hair: Rgba, accent: Rgba, skin: Rgba,
             if let Some(p) = b.finish() {
                 pm.fill_path(&p, &paint(Rgba(120, 190, 255, 255), 0.9), FillRule::Winding, Transform::identity(), None);
             }
+            // gloomy vertical lines
+            let st = Stroke { width: line_w * 1.1, line_cap: LineCap::Round, ..Default::default() };
+            for i in 0..4 {
+                let x = cx - rx * 0.45 + rx * 0.3 * i as f32;
+                let mut b = PathBuilder::new();
+                b.move_to(x, face_cy - ry * 0.75);
+                b.line_to(x, face_cy - ry * (0.42 + 0.06 * (i % 2) as f32));
+                if let Some(p) = b.finish() {
+                    pm.stroke_path(&p, &paint(Rgba(90, 80, 160, 255), 0.6), &st, Transform::identity(), None);
+                }
+            }
+        }
+        Expression::Surprised => {
+            // sweat drop + "!" lines
+            let sx = cx + rx * 0.82;
+            let sy = face_cy - ry * 0.35;
+            let s = rx * 0.09;
+            let mut b = PathBuilder::new();
+            b.move_to(sx, sy - s * 1.7);
+            b.cubic_to(sx + s, sy, sx + s * 0.8, sy + s, sx, sy + s);
+            b.cubic_to(sx - s * 0.8, sy + s, sx - s, sy, sx, sy - s * 1.7);
+            b.close();
+            if let Some(p) = b.finish() {
+                pm.fill_path(&p, &paint(Rgba(150, 210, 255, 255), 0.95), FillRule::Winding, Transform::identity(), None);
+                pm.stroke_path(&p, &paint(Rgba(60, 120, 200, 255), 1.0), &Stroke { width: line_w * 0.8, ..Default::default() }, Transform::identity(), None);
+            }
+            let st = Stroke { width: line_w * 1.5, line_cap: LineCap::Round, ..Default::default() };
+            for (i, ang) in [-0.5f32, 0.0, 0.5].iter().enumerate() {
+                let (ox, oy) = (cx - rx * 0.75, face_cy - ry * 0.95);
+                let d0 = rx * 0.08;
+                let d1 = rx * if i == 1 { 0.26 } else { 0.2 };
+                let a = -std::f32::consts::FRAC_PI_2 - 0.6 + ang;
+                let mut b = PathBuilder::new();
+                b.move_to(ox + a.cos() * d0, oy + a.sin() * d0);
+                b.line_to(ox + a.cos() * d1, oy + a.sin() * d1);
+                if let Some(p) = b.finish() {
+                    pm.stroke_path(&p, &paint(Rgba(40, 25, 25, 255), 1.0), &st, Transform::identity(), None);
+                }
+            }
+        }
+        Expression::Smug | Expression::Happy => {
+            // blush hatching
+            let st = Stroke { width: line_w * 0.9, line_cap: LineCap::Round, ..Default::default() };
+            for sd in [-1.0f32, 1.0] {
+                for i in 0..3 {
+                    let x = cx + sd * rx * 0.62 + (i as f32 - 1.0) * rx * 0.07;
+                    let y = face_cy + ry * 0.2;
+                    let mut b = PathBuilder::new();
+                    b.move_to(x + rx * 0.025, y - rx * 0.04);
+                    b.line_to(x - rx * 0.025, y + rx * 0.04);
+                    if let Some(p) = b.finish() {
+                        pm.stroke_path(&p, &paint(Rgba(220, 70, 90, 255), 0.8), &st, Transform::identity(), None);
+                    }
+                }
+            }
+            if expr == Expression::Happy {
+                // sparkle
+                let (sx, sy, k) = (cx + rx * 0.85, face_cy - ry * 0.8, rx * 0.12);
+                let mut b = PathBuilder::new();
+                b.move_to(sx, sy - k);
+                b.quad_to(sx, sy, sx + k, sy);
+                b.quad_to(sx, sy, sx, sy + k);
+                b.quad_to(sx, sy, sx - k, sy);
+                b.quad_to(sx, sy, sx, sy - k);
+                b.close();
+                if let Some(p) = b.finish() {
+                    pm.fill_path(&p, &paint(Rgba(255, 220, 60, 255), 1.0), FillRule::Winding, Transform::identity(), None);
+                }
+            }
         }
         _ => {}
     }
+}
+
+/// Everything that defines the built-in character's look.
+#[derive(Clone, Copy, Debug)]
+pub struct BuiltinLook {
+    pub hair: Rgba,
+    pub accent: Rgba,
+    pub skin: Rgba,
+    pub body: BodyType,
+    pub hairstyle: HairStyle,
+    pub hat: Hat,
+}
+
+fn shade(c: Rgba, k: f32) -> Rgba {
+    Rgba((c.0 as f32 * k).min(255.0) as u8, (c.1 as f32 * k).min(255.0) as u8, (c.2 as f32 * k).min(255.0) as u8, c.3)
+}
+
+fn fill_stroke(pm: &mut Pixmap, pb: PathBuilder, fill: Rgba, outline: Rgba, w: f32) {
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &paint(fill, 1.0), FillRule::Winding, Transform::identity(), None);
+        let st = Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+        pm.stroke_path(&p, &paint(outline, 1.0), &st, Transform::identity(), None);
+    }
+}
+
+/// Full built-in character: back hair, body, head, hat. `size` = overall height of a manju head.
+#[allow(clippy::too_many_arguments)]
+fn draw_builtin(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: char, open: f32, blink: bool, cx: f32, bottom: f32, size: f32) {
+    let outline = Rgba(40, 25, 25, 255);
+    let lw = (size * 0.012).max(1.0);
+    // head size and where it sits for each body template
+    let (head, body_h) = match look.body {
+        BodyType::Manju => (size, 0.0),
+        BodyType::Chibi => (size * 0.72, size * 0.36),
+        BodyType::Tall => (size * 0.56, size * 0.62),
+    };
+    let head_bottom = bottom - body_h * 0.92;
+    let r = head * 0.5;
+    let face_cy = head_bottom - r * 0.98;
+    let rx = r * 1.02;
+    let ry = r * 0.95;
+    let top = face_cy - ry;
+
+    // ground shadow
+    if let Some(sh) = PathBuilder::from_oval(Rect::from_xywh(cx - size * 0.45, bottom - size * 0.04, size * 0.9, size * 0.07).unwrap()) {
+        pm.fill_path(&sh, &paint(Rgba(0, 0, 0, 70), 1.0), FillRule::Winding, Transform::identity(), None);
+    }
+
+    // ---- back hair (behind everything) ----
+    let hair_dark = shade(look.hair, 0.82);
+    match look.hairstyle {
+        HairStyle::Long => {
+            let mut pb = PathBuilder::new();
+            let low = (face_cy + ry * 1.5).min(bottom - lw);
+            pb.move_to(cx - rx * 1.0, face_cy - ry * 0.3);
+            pb.cubic_to(cx - rx * 1.25, face_cy + ry * 0.5, cx - rx * 1.2, low, cx - rx * 0.9, low);
+            pb.line_to(cx + rx * 0.9, low);
+            pb.cubic_to(cx + rx * 1.2, low, cx + rx * 1.25, face_cy + ry * 0.5, cx + rx * 1.0, face_cy - ry * 0.3);
+            pb.close();
+            fill_stroke(pm, pb, hair_dark, outline, lw);
+        }
+        HairStyle::Twintail => {
+            for sd in [-1.0f32, 1.0] {
+                let x0 = cx + sd * rx * 0.85;
+                let y0 = top + ry * 0.45;
+                let mut pb = PathBuilder::new();
+                pb.move_to(x0, y0);
+                pb.cubic_to(x0 + sd * rx * 0.75, y0 + ry * 0.1, x0 + sd * rx * 0.7, y0 + ry * 1.3, x0 + sd * rx * 0.35, y0 + ry * 1.9);
+                pb.cubic_to(x0 + sd * rx * 0.3, y0 + ry * 1.2, x0 + sd * rx * 0.1, y0 + ry * 0.5, x0 - sd * rx * 0.05, y0 + ry * 0.3);
+                pb.close();
+                fill_stroke(pm, pb, hair_dark, outline, lw);
+                // hair tie
+                if let Some(c) = PathBuilder::from_circle(x0 + sd * rx * 0.08, y0 + ry * 0.12, rx * 0.09) {
+                    pm.fill_path(&c, &paint(look.accent, 1.0), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+        HairStyle::Ponytail => {
+            let x0 = cx + rx * 0.55;
+            let y0 = top + ry * 0.25;
+            let mut pb = PathBuilder::new();
+            pb.move_to(x0, y0);
+            pb.cubic_to(x0 + rx * 0.9, y0 - ry * 0.1, x0 + rx * 0.85, y0 + ry * 1.1, x0 + rx * 0.45, y0 + ry * 1.6);
+            pb.cubic_to(x0 + rx * 0.45, y0 + ry * 1.0, x0 + rx * 0.2, y0 + ry * 0.45, x0 - rx * 0.1, y0 + ry * 0.3);
+            pb.close();
+            fill_stroke(pm, pb, hair_dark, outline, lw);
+        }
+        _ => {}
+    }
+
+    // ---- body ----
+    if body_h > 0.0 {
+        let neck = head_bottom - ry * 0.12;
+        let shoulder = rx * if look.body == BodyType::Tall { 0.62 } else { 0.7 };
+        let hem = rx * if look.body == BodyType::Tall { 0.95 } else { 0.9 };
+        let foot = bottom - body_h * 0.08;
+        // arms (behind torso)
+        for sd in [-1.0f32, 1.0] {
+            let mut pb = PathBuilder::new();
+            let ax = cx + sd * shoulder;
+            pb.move_to(ax, neck + body_h * 0.08);
+            pb.cubic_to(ax + sd * rx * 0.3, neck + body_h * 0.25, ax + sd * rx * 0.28, neck + body_h * 0.45, ax + sd * rx * 0.15, neck + body_h * 0.55);
+            pb.line_to(ax - sd * rx * 0.05, neck + body_h * 0.5);
+            pb.close();
+            fill_stroke(pm, pb, shade(look.accent, 0.85), outline, lw);
+            if let Some(h) = PathBuilder::from_circle(ax + sd * rx * 0.1, neck + body_h * 0.57, rx * 0.1) {
+                pm.fill_path(&h, &paint(look.skin, 1.0), FillRule::Winding, Transform::identity(), None);
+                pm.stroke_path(&h, &paint(outline, 1.0), &Stroke { width: lw, ..Default::default() }, Transform::identity(), None);
+            }
+        }
+        // legs / feet
+        for sd in [-1.0f32, 1.0] {
+            let fx = cx + sd * rx * 0.28;
+            if let Some(f) = PathBuilder::from_oval(Rect::from_xywh(fx - rx * 0.17, foot - rx * 0.05, rx * 0.34, rx * 0.16).unwrap()) {
+                pm.fill_path(&f, &paint(Rgba(60, 40, 40, 255), 1.0), FillRule::Winding, Transform::identity(), None);
+            }
+            if look.body == BodyType::Tall {
+                let mut pb = PathBuilder::new();
+                pb.move_to(fx - rx * 0.08, neck + body_h * 0.7);
+                pb.line_to(fx + rx * 0.08, neck + body_h * 0.7);
+                pb.line_to(fx + rx * 0.07, foot);
+                pb.line_to(fx - rx * 0.07, foot);
+                pb.close();
+                fill_stroke(pm, pb, look.skin, outline, lw);
+            }
+        }
+        // dress: torso + flared skirt
+        let skirt_end = if look.body == BodyType::Tall { neck + body_h * 0.78 } else { foot - rx * 0.03 };
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - shoulder * 0.55, neck);
+        pb.line_to(cx + shoulder * 0.55, neck);
+        pb.cubic_to(cx + shoulder * 0.8, neck + body_h * 0.2, cx + shoulder * 0.6, neck + body_h * 0.35, cx + hem * 0.85, skirt_end - body_h * 0.05);
+        pb.quad_to(cx + hem, skirt_end, cx + hem * 0.8, skirt_end);
+        pb.line_to(cx - hem * 0.8, skirt_end);
+        pb.quad_to(cx - hem, skirt_end, cx - hem * 0.85, skirt_end - body_h * 0.05);
+        pb.cubic_to(cx - shoulder * 0.6, neck + body_h * 0.35, cx - shoulder * 0.8, neck + body_h * 0.2, cx - shoulder * 0.55, neck);
+        pb.close();
+        if let Some(p) = pb.finish() {
+            let mut fp = Paint::default();
+            fp.anti_alias = true;
+            fp.shader = LinearGradient::new(
+                Point::from_xy(0.0, neck),
+                Point::from_xy(0.0, skirt_end),
+                vec![GradientStop::new(0.0, color(look.accent, 1.0)), GradientStop::new(1.0, color(shade(look.accent, 0.78), 1.0))],
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+            .unwrap_or(Shader::SolidColor(color(look.accent, 1.0)));
+            pm.fill_path(&p, &fp, FillRule::Winding, Transform::identity(), None);
+            pm.stroke_path(&p, &paint(outline, 1.0), &Stroke { width: lw, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
+        }
+        // white apron / collar
+        let mut pb = PathBuilder::new();
+        let aw = shoulder * 0.38;
+        pb.move_to(cx - aw, neck + body_h * 0.18);
+        pb.line_to(cx + aw, neck + body_h * 0.18);
+        pb.line_to(cx + aw * 1.35, skirt_end - body_h * 0.06);
+        pb.line_to(cx - aw * 1.35, skirt_end - body_h * 0.06);
+        pb.close();
+        fill_stroke(pm, pb, Rgba(250, 250, 250, 255), outline, lw * 0.8);
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - shoulder * 0.5, neck);
+        pb.quad_to(cx, neck + body_h * 0.22, cx + shoulder * 0.5, neck);
+        pb.close();
+        fill_stroke(pm, pb, Rgba(250, 250, 250, 255), outline, lw * 0.8);
+    }
+
+    // ---- head ----
+    draw_head(pm, look, expr, mouth, open, blink, cx, head_bottom, head, 1.0, false);
+
+    // ---- headwear ----
+    let ht = top - ry * 0.12;
+    match look.hat {
+        Hat::Witch => {
+            let brim_y = ht + ry * 0.28;
+            let hat_c = if look.accent.0 as u32 + look.accent.1 as u32 + look.accent.2 as u32 > 600 { Rgba(40, 40, 50, 255) } else { look.accent };
+            // cone (slightly bent tip)
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - rx * 0.62, brim_y);
+            pb.cubic_to(cx - rx * 0.4, ht - ry * 0.5, cx - rx * 0.05, ht - ry * 1.05, cx + rx * 0.45, ht - ry * 1.15);
+            pb.cubic_to(cx + rx * 0.2, ht - ry * 0.8, cx + rx * 0.45, ht - ry * 0.2, cx + rx * 0.62, brim_y);
+            pb.close();
+            fill_stroke(pm, pb, hat_c, outline, lw);
+            // band
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - rx * 0.6, brim_y - ry * 0.02);
+            pb.line_to(cx + rx * 0.6, brim_y - ry * 0.02);
+            pb.line_to(cx + rx * 0.52, brim_y - ry * 0.2);
+            pb.line_to(cx - rx * 0.53, brim_y - ry * 0.2);
+            pb.close();
+            fill_stroke(pm, pb, Rgba(245, 245, 245, 255), outline, lw * 0.8);
+            // brim
+            if let Some(b) = PathBuilder::from_oval(Rect::from_xywh(cx - rx * 1.3, brim_y - ry * 0.12, rx * 2.6, ry * 0.3).unwrap()) {
+                pm.fill_path(&b, &paint(shade(hat_c, 1.15), 1.0), FillRule::Winding, Transform::identity(), None);
+                pm.stroke_path(&b, &paint(outline, 1.0), &Stroke { width: lw, ..Default::default() }, Transform::identity(), None);
+            }
+            // big bow on the side
+            let (bx, by, bw) = (cx + rx * 0.35, brim_y - ry * 0.1, rx * 0.25);
+            for sd in [-1.0f32, 1.0] {
+                let mut pb = PathBuilder::new();
+                pb.move_to(bx, by);
+                pb.cubic_to(bx + sd * bw * 0.4, by - bw * 0.7, bx + sd * bw, by - bw * 0.5, bx + sd * bw, by);
+                pb.cubic_to(bx + sd * bw, by + bw * 0.5, bx + sd * bw * 0.4, by + bw * 0.6, bx, by);
+                pb.close();
+                fill_stroke(pm, pb, Rgba(250, 250, 250, 255), outline, lw * 0.8);
+            }
+        }
+        Hat::CatEars => {
+            for sd in [-1.0f32, 1.0] {
+                let bx = cx + sd * rx * 0.55;
+                let by = ht + ry * 0.2;
+                let mut pb = PathBuilder::new();
+                pb.move_to(bx - rx * 0.25, by + ry * 0.05);
+                pb.line_to(bx + sd * rx * 0.12, by - ry * 0.55);
+                pb.line_to(bx + rx * 0.25, by + ry * 0.02);
+                pb.close();
+                fill_stroke(pm, pb, look.hair, outline, lw);
+                let mut pb = PathBuilder::new();
+                pb.move_to(bx - rx * 0.13, by);
+                pb.line_to(bx + sd * rx * 0.08, by - ry * 0.35);
+                pb.line_to(bx + rx * 0.13, by);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    pm.fill_path(&p, &paint(Rgba(255, 170, 185, 255), 1.0), FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+        Hat::Headband => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - rx * 0.98, face_cy - ry * 0.38);
+            pb.cubic_to(cx - rx * 0.9, ht - ry * 0.02, cx + rx * 0.9, ht - ry * 0.02, cx + rx * 0.98, face_cy - ry * 0.38);
+            if let Some(p) = pb.finish() {
+                let st = Stroke { width: ry * 0.1, line_cap: LineCap::Round, ..Default::default() };
+                pm.stroke_path(&p, &paint(outline, 1.0), &Stroke { width: ry * 0.1 + lw * 2.0, line_cap: LineCap::Round, ..Default::default() }, Transform::identity(), None);
+                pm.stroke_path(&p, &paint(look.accent, 1.0), &st, Transform::identity(), None);
+            }
+        }
+        Hat::Ribbon | Hat::None => {}
+    }
+}
+
+/// Preview of a built-in character look (character dialog). Transparent background.
+pub fn builtin_preview(look: &BuiltinLook, expr: Expression, w: u32, h: u32) -> Pixmap {
+    let mut pm = Pixmap::new(w.max(8), h.max(8)).unwrap();
+    // fit the 1.4 × 1.75 sprite box into w × h
+    let size = (w as f32 / 1.4).min(h as f32 / 1.75) * 0.95;
+    draw_builtin(&mut pm, look, expr, 'a', 0.0, false, w as f32 / 2.0, h as f32 - size * 0.04, size);
+    pm
 }
 
 /// Convert a tiny-skia pixmap (premultiplied RGBA) to straight RGBA bytes.
@@ -1565,5 +1890,59 @@ mod tests {
         let px = pm.pixel(320 - 40, 140).unwrap();
         let bg = pm.pixel(160, 10).unwrap();
         assert_ne!((px.red(), px.green(), px.blue()), (bg.red(), bg.green(), bg.blue()));
+    }
+}
+
+#[cfg(test)]
+mod builtin_look_tests {
+    use super::*;
+
+    fn look(body: BodyType, hairstyle: HairStyle, hat: Hat) -> BuiltinLook {
+        BuiltinLook { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255), body, hairstyle, hat }
+    }
+
+    #[test]
+    fn every_combination_draws_inside_the_sprite() {
+        let size = 200.0;
+        for &b in BodyType::ALL {
+            for &h in HairStyle::ALL {
+                for &hat in Hat::ALL {
+                    for e in [Expression::Normal, Expression::Surprised, Expression::Happy] {
+                        let (sw, sh) = ((size * 1.4) as u32, (size * 1.75) as u32);
+                        let mut pm = Pixmap::new(sw, sh).unwrap();
+                        draw_builtin(&mut pm, &look(b, h, hat), e, 'a', 0.6, false, sw as f32 / 2.0, sh as f32 - size * 0.02, size);
+                        let drawn = pm.pixels().iter().filter(|p| p.alpha() > 0).count();
+                        assert!(drawn > 5000, "{b:?} {h:?} {hat:?} drew nothing");
+                        // nothing touches the top edge (hat would be clipped)
+                        let top_row = pm.pixels()[..sw as usize].iter().filter(|p| p.alpha() > 0).count();
+                        assert_eq!(top_row, 0, "{b:?} {h:?} {hat:?} clipped at the top");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `YK_GALLERY=out.png cargo test gallery -- --ignored` writes a contact sheet for eyeballing.
+    #[test]
+    #[ignore]
+    fn gallery() {
+        let Ok(path) = std::env::var("YK_GALLERY") else { return };
+        let size = 160.0;
+        let (cw, ch) = ((size * 1.4) as u32, (size * 1.75) as u32);
+        let combos: Vec<(BodyType, HairStyle, Hat, Expression, Rgba, Rgba)> = vec![
+            (BodyType::Manju, HairStyle::Bob, Hat::Ribbon, Expression::Normal, Rgba(70, 40, 30, 255), Rgba(220, 30, 50, 255)),
+            (BodyType::Manju, HairStyle::Long, Hat::Witch, Expression::Smug, Rgba(250, 215, 90, 255), Rgba(30, 30, 40, 255)),
+            (BodyType::Chibi, HairStyle::Twintail, Hat::CatEars, Expression::Happy, Rgba(120, 170, 230, 255), Rgba(80, 120, 220, 255)),
+            (BodyType::Chibi, HairStyle::Ponytail, Hat::Headband, Expression::Surprised, Rgba(60, 60, 70, 255), Rgba(40, 150, 90, 255)),
+            (BodyType::Tall, HairStyle::Long, Hat::Witch, Expression::Angry, Rgba(250, 215, 90, 255), Rgba(30, 30, 40, 255)),
+            (BodyType::Tall, HairStyle::Short, Hat::None, Expression::Sad, Rgba(110, 70, 40, 255), Rgba(230, 120, 40, 255)),
+        ];
+        let mut sheet = Pixmap::new(cw * combos.len() as u32, ch).unwrap();
+        sheet.fill(Color::from_rgba8(200, 220, 240, 255));
+        for (i, (b, h, hat, e, hair, acc)) in combos.into_iter().enumerate() {
+            let l = BuiltinLook { hair, accent: acc, skin: Rgba(255, 228, 205, 255), body: b, hairstyle: h, hat };
+            draw_builtin(&mut sheet, &l, e, 'a', 0.5, false, cw as f32 * (i as f32 + 0.5), ch as f32 - size * 0.02, size);
+        }
+        sheet.save_png(path).unwrap();
     }
 }
