@@ -60,17 +60,28 @@ fn line_ids(e: &Engine) -> Vec<String> {
 fn random_item(r: &mut Rng, e: &Engine) -> Value {
     let chars: Vec<String> = e.project.characters.iter().map(|c| c.id.clone()).collect();
     let t = r.f(0.0, 30.0);
-    let (layer, kind) = match r.below(8) {
-        7 => (layers::EFFECT, json!({"type":"effect","effect": *r.pick(&["shake","zoom","focus_lines","flash","blur","grayscale","sepia","warm","cool","vignette"]).unwrap(),"strength":r.f(-0.5,1.5)})),
+    let (layer, kind) = match r.below(9) {
+        8 => (layers::SHAPE, json!({"type":"shape","shape": *r.pick(&["arrow","bubble","frame","circle","table","bar_chart","countdown"]).unwrap(),"x":r.f(-3.0,4.0),"y":r.f(-1.0,2.0),"w":r.f(-0.5,5.0),"h":r.f(-0.5,2.0),"color":[200,30,60,255],"fill":[255,255,255,r.below(256)],"text": if r.chance(0.5) { "A|B\n1|2\nx=3\ny=5".to_string() } else { text(r) }})),
+        7 => (layers::EFFECT, json!({"type":"effect","effect": *r.pick(&["shake","zoom","focus_lines","flash","blur","grayscale","sepia","warm","cool","vignette","glitch","rain","snow","confetti","sparkle","old_film"]).unwrap(),"strength":r.f(-0.5,1.5)})),
         0 => (layers::TELOP, json!({"type":"telop","text":text(r),"style":TelopStyle::default()})),
         1 => (layers::IMAGE, json!({"type":"image","path":"/nonexistent/img.png","x":r.f(-0.5,1.5),"y":r.f(-0.5,1.5),"scale":r.f(0.0,2.0)})),
-        2 => (layers::SCENE, json!({"type":"scene","title":text(r),"transition":"slide_left"})),
+        2 => (layers::SCENE, json!({"type":"scene","title":text(r),"transition": *r.pick(&["slide_left","fade","wipe","circle","zoom","mosaic","page"]).unwrap()})),
         3 => (layers::BGM, json!({"type":"bgm","path":"/nonexistent/bgm.mp3","volume":r.f(0.0,2.0)})),
         4 => (layers::VIDEO, json!({"type":"video","path":"/nonexistent/v.mp4","x":0.5,"y":0.5,"scale":r.f(0.0,1.5),"trim":r.f(0.0,10.0),"speed":r.f(0.25,4.0),"volume":1.0})),
         5 => (layers::SCENE, json!({"type":"visibility","character": r.pick(&chars).cloned().unwrap_or_default(),"visible": r.chance(0.5)})),
         _ => (layers::BACKGROUND, json!({"type":"background","background":{"type":"color","color":[r.below(256),r.below(256),r.below(256),255]}})),
     };
     json!({"id":"","layer":layer,"start":t,"duration":r.f(0.05,8.0),"anim_in":"pop","anim_out":"fade","kind":kind})
+}
+
+fn random_extra(r: &mut Rng) -> Value {
+    json!({"fade_in": r.f(-1.0,5.0),"fade_out": r.f(-1.0,5.0),"volume_to": if r.chance(0.5) { json!(r.f(-1.0,5.0)) } else { Value::Null },
+        "echo": r.f(-0.5,1.5),"phone": r.f(-0.5,1.5),"denoise": r.f(-0.5,1.5),"trim": r.f(-2.0,5.0),"limit": r.chance(0.5),
+        "crop": [r.f(-0.5,1.5),r.f(0.0,1.0),r.f(0.0,1.0),r.f(0.0,1.0)],
+        "chroma": if r.chance(0.3) { json!({"color":[0,255,0,255],"tolerance": r.f(-1.0,2.0)}) } else { Value::Null },
+        "text_anim": *r.pick(&["none","typewriter","bounce","wave","glow"]).unwrap(),
+        "tune": (0..r.below(6)).map(|_| json!({"pitch": r.f(-30.0,30.0),"len": if r.chance(0.05) { r.f(-1.0,9.0) } else { r.f(0.3,1.5) }})).collect::<Vec<_>>(),
+        "group": if r.chance(0.3) { json!("g") } else { Value::Null }})
 }
 
 /// One random command. Errors from the engine are fine (they must just not corrupt state).
@@ -85,14 +96,15 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
         let _ = e.handle(&json!({"cmd":"delete_items","ids":drop,"ripple":false}));
         return "trim".into();
     }
-    let roll = r.below(140);
+    let roll = r.below(175);
     let cmd = match roll {
         0..=24 => json!({"cmd":"add_line","character": r.pick(&chars).cloned().unwrap_or("nobody".into()),"text":text(r),"expression":exprs[r.below(7) as usize],"synth":false,
                          "after": if r.chance(0.3) { r.pick(&lines).cloned() } else { None }}),
         25..=34 => {
             let Some(id) = r.pick(&all).cloned() else { return "skip".into() };
             let mut it = serde_json::to_value(e.project.item(&id).unwrap()).unwrap();
-            match r.below(5) {
+            match r.below(6) {
+                5 => it["extra"] = random_extra(r),
                 0 => it["start"] = json!(r.f(-5.0, 60.0)),
                 1 => it["duration"] = json!(r.f(-1.0, 20.0)),
                 2 => it["layer"] = json!(r.below(10)),
@@ -185,7 +197,11 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
             let mut c = serde_json::to_value(e.project.characters.first().cloned().unwrap_or_else(Character::preset_a)).unwrap();
             c["appearance"] = json!({"type":"builtin","hair":[r.below(256),10,10,255],"accent":[10,r.below(256),10,255],"skin":[255,228,205,255],
                 "body": *r.pick(&["manju","chibi","tall"]).unwrap(), "hairstyle": *r.pick(&["bob","long","twintail","ponytail","short"]).unwrap(),
-                "hat": *r.pick(&["ribbon","witch","cat_ears","headband","none"]).unwrap()});
+                "hat": *r.pick(&["ribbon","witch","cat_ears","headband","none"]).unwrap(),
+                "eyes": *r.pick(&["round","big","sharp","sleepy","star"]).unwrap(), "accessory": *r.pick(&["none","glasses","sunglasses","hairpin","headphones","scarf"]).unwrap(), "clothes": [1,2,r.below(256),255]});
+            c["flip"] = json!(r.chance(0.5));
+            // few steps: every new value re-synthesizes all lines of the character
+            c["voice"]["emotion"] = json!(r.below(3) as f64 * 0.5);
             c["voice"]["voice"] = json!(*r.pick(&["yukkuri","female","male","child","robot","f1","zzz"]).unwrap());
             json!({"cmd":"update_character","character":c})
         }
@@ -219,6 +235,42 @@ fn step(r: &mut Rng, e: &mut Engine, history: &mut usize) -> String {
                 Some(f) => json!({"cmd":"autosave_restore","file": f}),
                 None => json!({"cmd":"state"}),
             }
+        }
+        // ---- v3 ----
+        131..=133 => json!({"cmd":"history_jump","index": r.below(520)}),
+        134..=136 => json!({"cmd":"marker_set","id": e.project.markers.first().filter(|_| r.chance(0.4)).map(|m| m.id.clone()),"t": r.f(-5.0,90.0),"text": text(r)}),
+        137 => json!({"cmd":"marker_delete","id": e.project.markers.last().map(|m| m.id.clone()).unwrap_or_default()}),
+        138..=142 => json!({"cmd":"track_set","track":{"layer": r.below(10),"name": text(r),"locked": r.chance(0.2),"hidden": r.chance(0.2),"muted": r.chance(0.2),"solo": r.chance(0.1)}}),
+        143..=145 => {
+            let v: Vec<String> = (0..2 + r.below(3)).filter_map(|_| r.pick(&all).cloned()).collect();
+            json!({"cmd": *r.pick(&["group_items","group_items","ungroup_items","color_items"]).unwrap(),"ids": v,"color": [1,2,3,255]})
+        }
+        146..=149 => json!({"cmd":"move_line","id": r.pick(&lines).cloned().unwrap_or_default(),"before": if r.chance(0.8) { r.pick(&lines).cloned() } else { None }}),
+        150..=151 => {
+            let v: Vec<(f64, f64)> = (0..1 + r.below(4)).map(|_| (r.f(-1.0, 8.0), r.f(-1.0, 9.0))).collect();
+            json!({"cmd":"silence_cut","id": r.pick(&all).cloned().unwrap_or_default(),"ranges": v,"ripple": r.chance(0.5)})
+        }
+        152 => json!({"cmd": *r.pick(&["lint","preflight","history","builtin_sounds","project_templates","mic_status","ai_progress","update_result"]).unwrap()}),
+        153..=154 => json!({"cmd": if r.chance(0.5) { "import_apply" } else { "import_preview" },"text": format!("{}\n{}: {}", text(r), text(r), text(r)),"format": *r.pick(&["txt","csv","srt"]).unwrap(),"replace": r.chance(0.2),"synth": false}),
+        155 => json!({"cmd":"accent","text": text(r)}),
+        156 => {
+            let a = yukkuri_core::script::to_script(&e.project);
+            let b: Vec<&str> = a.lines().filter(|_| r.chance(0.8)).collect();
+            let d = yukkuri_core::ai::line_diff(&a, &b.join("\n"));
+            assert_eq!(yukkuri_core::ai::merge(&d, &[]), a.lines().collect::<Vec<_>>().join("\n"));
+            json!({"cmd":"script_merge","diff": d,"accepted": [0, r.below(5)]})
+        }
+        157 => {
+            // package round trip keeps the content
+            let f = std::env::temp_dir().join(format!("yk-fuzz-{}-{}.ykpack", std::process::id(), r.next()));
+            let into = std::env::temp_dir().join(format!("yk-fuzz-pack-{}-{}", std::process::id(), r.next()));
+            e.handle(&json!({"cmd":"package_save","path": f})).expect("package_save");
+            let before = e.project.clone();
+            e.handle(&json!({"cmd":"package_open","path": f,"into": into})).expect("package_open");
+            assert_eq!(e.project.items.len(), before.items.len());
+            let _ = std::fs::remove_file(f);
+            let _ = std::fs::remove_dir_all(into);
+            json!({"cmd":"state"})
         }
         _ => {
             // rare: real (built-in) synthesis + a tiny render
@@ -268,6 +320,7 @@ fn check(e: &Engine, seed: u64, i: usize, last: &str) {
             assert!((0.0..=1.0).contains(strength), "{}", ctx("effect strength out of range"));
         }
     }
+    assert!(e.project.markers.iter().all(|m| m.t >= 0.0 && m.t <= d + 1e-6), "{}", ctx("marker outside the video"));
     // the saved form must load back identically
     let s = serde_json::to_string(&e.project).expect("serialize");
     let back: Project = serde_json::from_str(&s).unwrap_or_else(|err| panic!("{}", ctx(&format!("reload failed: {err}"))));
@@ -315,6 +368,8 @@ fn run(seed: u64, ops: usize) {
                     let ka: usize = e.project.items.iter().map(|i| i.keyframes.len()).sum();
                     let kb: usize = p2.items.iter().map(|i| i.keyframes.len()).sum();
                     assert_eq!(ka, kb, "seed={seed} step={i}: YKScript round trip lost keyframes\n{script}");
+                    let shapes = |p: &Project| p.items.iter().filter(|i| matches!(i.kind, ItemKind::Shape { .. })).count();
+                    assert_eq!(shapes(&e.project), shapes(&p2), "seed={seed} step={i}: YKScript round trip lost shapes\n{script}");
                     let fa = e.project.items.iter().filter(|i| matches!(i.kind, ItemKind::Effect { .. })).count();
                     let fb = p2.items.iter().filter(|i| matches!(i.kind, ItemKind::Effect { .. })).count();
                     assert_eq!(fa, fb, "seed={seed} step={i}: YKScript round trip lost effects\n{script}");
@@ -337,6 +392,7 @@ fn run(seed: u64, ops: usize) {
     if std::env::var("YK_FUZZ_PROFILE").is_ok() {
         let mut v: Vec<_> = prof.into_iter().collect();
         v.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        eprintln!("  seed {seed}: {} items, {} lines, {:.0}s", e.project.items.len(), e.project.lines().len(), e.project.duration());
         for (k, (n, t)) in v.iter().take(8) {
             eprintln!("  {k:<16} {n:>6} calls {t:>8.2}s  {:.2} ms/call", t * 1000.0 / *n as f64);
         }

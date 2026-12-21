@@ -205,6 +205,30 @@ mod imp {
         Some(AudioCap { _stream: stream, buf, rate })
     }
 
+    /// Voice-over recording from the default microphone.
+    pub struct Mic(AudioCap);
+    unsafe impl Send for Mic {}
+
+    pub fn mic_start() -> Result<Mic, String> {
+        let dev = cpal::default_host().default_input_device().ok_or("マイクが見つかりません。マイクをつないでから試してください")?;
+        capture_audio(dev, None).map(Mic).ok_or_else(|| "マイクを使えません。Windows の設定 → プライバシー → マイク で、アプリの使用を許可してください".to_string())
+    }
+
+    impl Mic {
+        /// (seconds, level 0..1 of the last 100 ms)
+        pub fn status(&self) -> (f64, f32) {
+            let g = self.0.buf.lock().unwrap();
+            let n = g.0.len();
+            let tail = &g.0[n.saturating_sub(self.0.rate as usize / 10)..];
+            (n as f64 / self.0.rate as f64, tail.iter().fold(0.0f32, |m, v| m.max(v.abs())).min(1.0))
+        }
+        pub fn finish(self, path: &std::path::Path) -> Result<f64, String> {
+            let (d, _) = self.status();
+            dump_audio(&self.0, path, None).ok_or("何も録音されませんでした")?;
+            Ok(d)
+        }
+    }
+
     fn hidden(cmd: &mut Command) -> &mut Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000)
@@ -541,5 +565,51 @@ mod tests {
         concat_segments(&ff, &segs, &out).unwrap();
         let dur = crate::video::probe_duration(&out.to_string_lossy()).unwrap();
         assert!((dur - 2.0).abs() < 0.3, "{dur}");
+    }
+}
+
+
+// ---------- voice-over (microphone) ----------
+
+#[cfg(windows)]
+static MIC: Mutex<Option<imp::Mic>> = Mutex::new(None);
+
+pub fn mic_available() -> bool {
+    cfg!(windows)
+}
+
+pub fn mic_start() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let m = imp::mic_start()?;
+        *MIC.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err("マイク録音は Windows 版だけの機能です".into())
+}
+
+/// (seconds, level) while recording.
+pub fn mic_status() -> Option<(f64, f32)> {
+    #[cfg(windows)]
+    return MIC.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.status());
+    #[cfg(not(windows))]
+    None
+}
+
+/// Stop; `Some(path)` writes a WAV and returns its length, `None` discards.
+pub fn mic_stop(path: Option<&std::path::Path>) -> Result<f64, String> {
+    #[cfg(windows)]
+    {
+        let m = MIC.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("録音していません")?;
+        match path {
+            Some(p) => m.finish(p),
+            None => Ok(0.0),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("録音していません".into())
     }
 }

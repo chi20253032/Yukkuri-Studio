@@ -25,22 +25,26 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import studio.yukkuri.data.ProjectTemplate
 import studio.yukkuri.data.RecentEntry
 import studio.yukkuri.data.formatTime
 
-private data class Template(val id: String, val title: String, val desc: String, val icon: ImageVector)
-
-private val templates = listOf(
-    Template("explainer", "解説動画", "16:9・2人掛け合い", Icons.Filled.School),
-    Template("game", "ゲーム実況", "グリーンバック・小さめ立ち絵", Icons.Filled.SportsEsports),
-    Template("short", "ショート", "9:16 縦型・大きめ字幕", Icons.Filled.Smartphone),
-    Template("chat", "雑談", "パステル背景", Icons.Filled.Forum),
-)
+private fun templateIcon(id: String): ImageVector = when (id) {
+    "explainer" -> Icons.Filled.School
+    "game" -> Icons.Filled.SportsEsports
+    "short" -> Icons.Filled.Smartphone
+    "chat" -> Icons.Filled.Forum
+    "news" -> Icons.Filled.Newspaper
+    "ranking" -> Icons.Filled.EmojiEvents
+    "story" -> Icons.Filled.AutoStories
+    else -> Icons.Filled.DashboardCustomize
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(state: AppState, onSettings: () -> Unit) {
     LaunchedEffect(Unit) { runCatching { state.refreshRecent() } }
+    UpdateFailedDialog(state)
     val cs = MaterialTheme.colorScheme
     var recoveryClosed by remember { mutableStateOf(false) }
     if (state.autosaves.isNotEmpty() && !recoveryClosed) RecoveryDialog(state) { recoveryClosed = true }
@@ -65,15 +69,16 @@ fun HomeScreen(state: AppState, onSettings: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) { Hero(state) }
+            if (!state.config.guideDone && state.config.recent.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { GuideCard(state) }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("テンプレートから作成", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.padding(top = 8.dp))
             }
-            items(templates) { t -> TemplateCard(t) { state.newProject(t.id) } }
+            items(state.projectTemplates, key = { "t:" + it.id }) { t -> TemplateCard(state, t) { state.newProject(t.id) } }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp)) {
                     Text("最近のプロジェクト", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
                     OutlinedButton(onClick = {
-                        state.launch { state.platform.pickOpen("プロジェクトを開く", listOf("ykproj", "ykscript"))?.let { state.openProject(it) } }
+                        state.launch { state.platform.pickOpen("プロジェクトを開く", listOf("ykproj", "ykscript", "ykpack"))?.let { state.openProject(it) } }
                     }) {
                         Icon(Icons.Filled.FolderOpen, null)
                         Spacer(Modifier.width(8.dp))
@@ -155,24 +160,48 @@ private fun Hero(state: AppState) {
     }
 }
 
+@Composable
+private fun GuideCard(state: AppState) {
+    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.tertiaryContainer) {
+        Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.TipsAndUpdates, null, Modifier.size(32.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                Text("はじめての方へ", style = MaterialTheme.typography.titleMedium)
+                Text("4つの手順で、最初の動画を一緒に作ります（約3分）。", style = MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(onClick = { state.finishGuide() }) { Text("いらない") }
+            Button(onClick = { state.guideStep = 1; state.newProject("explainer") }) { Text("ガイドを始める") }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TemplateCard(t: Template, onClick: () -> Unit) {
+private fun TemplateCard(state: AppState, t: ProjectTemplate, onClick: () -> Unit) {
     val shapes = listOf(MaterialShapes.Clover4Leaf, MaterialShapes.Sunny, MaterialShapes.Pill, MaterialShapes.Flower)
-    val shape = shapes[templates.indexOf(t) % shapes.size]
+    val shape = shapes[state.projectTemplates.indexOf(t).coerceAtLeast(0) % shapes.size]
+    var confirm by remember { mutableStateOf(false) }
     ElevatedCard(onClick = onClick, shape = MaterialTheme.shapes.extraLarge) {
         Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(56.dp).clip(shape.toShape()).background(MaterialTheme.colorScheme.secondaryContainer),
                 contentAlignment = Alignment.Center,
-            ) { Icon(t.icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+            ) { Icon(templateIcon(t.id), null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
             Spacer(Modifier.width(16.dp))
-            Column {
-                Text(t.title, style = MaterialTheme.typography.titleMedium)
-                Text(t.desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text(t.name, style = MaterialTheme.typography.titleMedium)
+                Text(t.about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (t.user) IconButton(onClick = { confirm = true }) { Icon(Icons.Filled.Delete, "テンプレートを削除", Modifier.size(20.dp)) }
         }
     }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("「${t.name}」を削除しますか？") },
+        text = { Text("このテンプレートから作った動画はそのまま残ります。") },
+        confirmButton = { Button(onClick = { confirm = false; state.deleteProjectTemplate(t.id) }) { Text("削除") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("キャンセル") } },
+    )
 }
 
 @Composable

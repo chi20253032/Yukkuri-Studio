@@ -7,7 +7,7 @@ pub mod voicevox;
 
 use crate::audio::Clip;
 use crate::kana::{self, Mora};
-use crate::model::{Character, Line, VoiceEngineKind};
+use crate::model::{Character, Expression, Line, MoraTune, VoiceEngineKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -40,6 +40,11 @@ pub struct SynthRequest {
     pub speed: u32,
     pub pitch: u32,
     pub volume: u32,
+    pub expression: Expression,
+    /// 0..1 strength of the expression.
+    pub emotion: f32,
+    /// Accent edits per mora (built-in voice and VOICEVOX).
+    pub tune: Vec<MoraTune>,
 }
 
 /// Result of synthesis with lip-sync timing.
@@ -110,17 +115,40 @@ pub fn align_visemes(reading: &str, clip: &Clip) -> (Vec<(f64, char)>, Vec<f32>)
 
 /// Synthesize a line using the character's voice, falling back as configured.
 pub fn synth_line(cfg: &EngineConfig, ch: &Character, line: &Line) -> Result<Voiced, String> {
+    synth_line_tuned(cfg, ch, line, &[])
+}
+
+/// (speed, pitch) factors of an expression at full strength.
+fn emotion_factors(e: Expression) -> (f32, f32) {
+    match e {
+        Expression::Normal => (1.0, 1.0),
+        Expression::Happy => (1.05, 1.07),
+        Expression::Angry => (1.08, 0.96),
+        Expression::Sad => (0.86, 0.93),
+        Expression::Surprised => (1.10, 1.14),
+        Expression::Smug => (0.94, 0.97),
+    }
+}
+
+/// Like `synth_line` with per-mora accent edits.
+pub fn synth_line_tuned(cfg: &EngineConfig, ch: &Character, line: &Line, tune: &[MoraTune]) -> Result<Voiced, String> {
     let reading = match &line.reading {
         Some(r) if !r.trim().is_empty() => kana::to_reading(r),
         _ => kana::to_reading(&line.text),
     };
+    let emotion = if ch.voice.emotion.is_finite() { ch.voice.emotion.clamp(0.0, 1.0) } else { 0.0 };
+    let (es, ep) = emotion_factors(line.expression);
+    let scale = |v: u32, f: f32| (v as f32 * (1.0 + (f - 1.0) * emotion)).round() as u32;
     let req = SynthRequest {
         text: kana::display_text(&line.text),
         reading: reading.clone(),
         voice: ch.voice.voice.clone(),
-        speed: line.speed.unwrap_or(ch.voice.speed).clamp(50, 300),
-        pitch: line.pitch.unwrap_or(ch.voice.pitch).clamp(50, 200),
+        speed: scale(line.speed.unwrap_or(ch.voice.speed), es).clamp(50, 300),
+        pitch: scale(line.pitch.unwrap_or(ch.voice.pitch), ep).clamp(50, 200),
         volume: 100,
+        expression: line.expression,
+        emotion,
+        tune: tune.to_vec(),
     };
     let primary: Result<Clip, String> = match ch.voice.engine {
         VoiceEngineKind::Bouyomi => {

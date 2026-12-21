@@ -153,6 +153,123 @@ fn focus_lines(pm: &mut Pixmap, amount: f32, frame: u64) {
     }
 }
 
+/// Shifted slices and split colours, in short bursts.
+fn glitch(pm: &mut Pixmap, a: f32, f: u64) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let src = pm.data().to_vec();
+    let d = pm.data_mut();
+    let calm = noise(f / 3 + 5) < -0.2;
+    let split = ((if calm { 0.004 } else { 0.014 }) * a * w as f32).ceil() as i64;
+    let band = (h / 24).max(1);
+    for y in 0..h {
+        let n = noise(f * 97 + (y / band) as u64);
+        let shift = if !calm && n.abs() > 0.72 { (n * a * w as f32 * 0.07) as i64 } else { 0 };
+        for x in 0..w {
+            let at = |o: i64| (y * w + (x as i64 + o).rem_euclid(w as i64) as usize) * 4;
+            let i = (y * w + x) * 4;
+            let al = src[at(shift) + 3];
+            d[i] = src[at(shift + split)].min(al);
+            d[i + 1] = src[at(shift) + 1];
+            d[i + 2] = src[at(shift - split) + 2].min(al);
+            d[i + 3] = al;
+        }
+    }
+}
+
+fn particles(pm: &mut Pixmap, kind: EffectKind, strength: f32, env: f32, t: f32) {
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let n = (match kind { EffectKind::Rain => 260.0, EffectKind::Snow => 170.0, EffectKind::Confetti => 150.0, _ => 60.0 } * (0.25 + 0.75 * strength)) as u64;
+    let r = |i: u64, k: u64| noise(i * 131 + k * 7919) * 0.5 + 0.5;
+    for i in 0..n {
+        let depth = 0.45 + 0.55 * r(i, 1);
+        let mut p = Paint { anti_alias: true, ..Default::default() };
+        match kind {
+            EffectKind::Rain => {
+                let y = (r(i, 2) + t * (1.5 + depth)).fract() * 1.2 - 0.1;
+                let x = (r(i, 3) - y * 0.12).rem_euclid(1.0);
+                let mut b = PathBuilder::new();
+                b.move_to(x * w, y * h);
+                b.line_to(x * w - h * 0.012 * depth, y * h + h * 0.075 * depth);
+                p.set_color(Color::from_rgba(0.8, 0.9, 1.0, 0.5 * depth * env).unwrap());
+                if let Some(path) = b.finish() {
+                    pm.stroke_path(&path, &p, &Stroke { width: (h * 0.0022 * depth).max(0.6), ..Default::default() }, Transform::identity(), None);
+                }
+            }
+            EffectKind::Snow => {
+                let y = (r(i, 2) + t * (0.07 + 0.09 * depth)).fract() * 1.1 - 0.05;
+                let x = (r(i, 3) + 0.02 * (t * (0.7 + r(i, 4)) + r(i, 5) * 6.0).sin()) * w;
+                p.set_color(Color::from_rgba(1.0, 1.0, 1.0, 0.85 * depth * env).unwrap());
+                if let Some(c) = PathBuilder::from_circle(x, y * h, h * 0.0075 * depth) {
+                    pm.fill_path(&c, &p, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            EffectKind::Confetti => {
+                const C: [(f32, f32, f32); 6] = [(1.0, 0.3, 0.35), (1.0, 0.8, 0.2), (0.3, 0.8, 0.45), (0.3, 0.6, 1.0), (0.8, 0.45, 1.0), (1.0, 0.55, 0.8)];
+                let y = (r(i, 2) + t * (0.16 + 0.16 * depth)).fract() * 1.15 - 0.08;
+                let x = r(i, 3) * w + (t * 2.0 + r(i, 4) * 6.0).sin() * h * 0.03;
+                let c = C[(i % 6) as usize];
+                p.set_color(Color::from_rgba(c.0, c.1, c.2, 0.95 * env).unwrap());
+                let s = h * 0.016 * depth;
+                // tumbling = the height swings through zero
+                let flip = (t * (4.0 + 3.0 * r(i, 5)) + r(i, 6) * 6.0).cos().abs().max(0.12);
+                if let Some(q) = Rect::from_xywh(-s / 2.0, -s * flip * 0.75, s, s * flip * 1.5) {
+                    pm.fill_rect(q, &p, Transform::from_rotate(t * 90.0 * (r(i, 7) - 0.5) + r(i, 8) * 360.0).post_translate(x, y * h), None);
+                }
+            }
+            _ => {
+                let cyc = t * (0.5 + 0.5 * r(i, 1)) + r(i, 2);
+                let k = cyc as u64;
+                let a = (cyc.fract() * std::f32::consts::PI).sin();
+                let (x, y) = (r(i + k * 53, 3) * w, r(i + k * 53, 4) * h);
+                let s = h * 0.022 * depth * a;
+                if s < 0.4 {
+                    continue;
+                }
+                p.set_color(Color::from_rgba(1.0, 0.96, 0.7, a * env).unwrap());
+                let mut b = PathBuilder::new();
+                b.move_to(x, y - s);
+                b.quad_to(x, y, x + s, y);
+                b.quad_to(x, y, x, y + s);
+                b.quad_to(x, y, x - s, y);
+                b.quad_to(x, y, x, y - s);
+                b.close();
+                if let Some(path) = b.finish() {
+                    pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+    }
+}
+
+/// Faded colours, flicker, grain, scratches and a dark rim.
+fn old_film(pm: &mut Pixmap, a: f32, f: u64) {
+    color_matrix(pm, [[0.44, 0.60, 0.17], [0.36, 0.60, 0.15], [0.27, 0.48, 0.13]], a);
+    let flick = 1.0 - a * 0.07 * (noise(f) * 0.5 + 0.5);
+    let mut s = f.wrapping_mul(0x9E37_79B9).wrapping_add(12345) as u32 | 1;
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        let g = ((s & 31) as f32 - 15.5) * a * 0.9;
+        for i in 0..3 {
+            px[i] = (px[i] as f32 * flick + g).clamp(0.0, px[3] as f32) as u8;
+        }
+    }
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    // scratches are about one pixel wide: crisp edges, and tiny-skia's AA rectangles assert on such widths
+    let mut p = Paint { anti_alias: false, ..Default::default() };
+    p.set_color(Color::from_rgba(0.95, 0.92, 0.8, 0.35 * a).unwrap());
+    for i in 0..3u64 {
+        if noise(f * 11 + i) > 0.2 {
+            let x = (noise(f / 6 * 31 + i * 5) * 0.5 + 0.5) * w;
+            if let Some(r) = Rect::from_xywh(x.floor(), 0.0, (w * 0.0008).max(1.0).round(), h) {
+                pm.fill_rect(r, &p, Transform::identity(), None);
+            }
+        }
+    }
+    vignette(pm, a * 0.7);
+}
+
 /// Apply every active effect except the geometric ones (handled by `frame_transform`).
 pub fn apply(pm: &mut Pixmap, items: &[&Item], t: f64, fps: f64) {
     for it in items {
@@ -172,6 +289,9 @@ pub fn apply(pm: &mut Pixmap, items: &[&Item], t: f64, fps: f64) {
                 let q = ((t - it.start) / it.duration.max(0.05)).clamp(0.0, 1.0) as f32;
                 flash(pm, strength * (1.0 - q).powi(2) * ((t - it.start) / 0.03).clamp(0.0, 1.0) as f32);
             }
+            EffectKind::Glitch => glitch(pm, a, (t * 14.0) as u64),
+            EffectKind::Rain | EffectKind::Snow | EffectKind::Confetti | EffectKind::Sparkle => particles(pm, *effect, *strength, env, (t - it.start) as f32),
+            EffectKind::OldFilm => old_film(pm, a, (t * 18.0) as u64),
             EffectKind::FocusLines => focus_lines(pm, a, (t * fps) as u64),
         }
     }

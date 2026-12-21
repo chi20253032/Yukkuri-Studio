@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "2.2.0"
+  APP_VERSION: "3.0.0"
 
 jobs:
   rust-tests:
@@ -64,7 +64,7 @@ jobs:
         working-directory: core
         env:
           YK_FUZZ_OPS: "100000"
-        run: cargo test --release --test random_ops -- --nocapture 2>&1 | tail -30
+        run: set -o pipefail; cargo test --release --test random_ops -- --nocapture 2>&1 | tail -30
 
   windows:
     runs-on: windows-latest

@@ -90,11 +90,7 @@ fn job_worker(queue: Arc<Mutex<Queue>>, renderer: Arc<Renderer>) {
     }
 }
 
-fn first_json(text: &str) -> Option<Value> {
-    let a = text.find('{')?;
-    let b = text.rfind('}')?;
-    serde_json::from_str(text.get(a..=b)?).ok()
-}
+use crate::ai::first_json;
 
 impl Engine {
     pub(super) fn handle_ext(&mut self, c: &str, cmd: &Value) -> Result<Value, String> {
@@ -234,8 +230,9 @@ impl Engine {
                     if covered {
                         continue;
                     }
+                    let locked = self.locked_lanes();
                     for o in self.project.items.iter_mut() {
-                        if o.start >= end - 1e-6 {
+                        if o.start >= end - 1e-6 && !locked.contains(&o.layer) {
                             o.start = (o.start - dur).max(0.0);
                         }
                     }
@@ -484,6 +481,7 @@ impl Engine {
                 let bytes = std::fs::read(&f).map_err(|e| crate::files::friendly(std::path::Path::new(&f), &e))?;
                 let mut p: Project = serde_json::from_slice(&bytes).map_err(|e| format!("自動保存を読めません: {e}"))?;
                 p.items.iter_mut().for_each(Item::sanitize);
+                p.format_version = PROJECT_FORMAT_VERSION;
                 self.project = p;
                 self.path = self.config.recent.iter().find(|r| {
                     std::fs::read(&r.path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["id"] == json!(self.project.id))
@@ -526,11 +524,11 @@ impl Engine {
             "character_preview" => {
                 // PNG of a built-in look for the character dialog
                 let c: Character = serde_json::from_value(cmd["character"].clone()).map_err(|e| e.to_string())?;
-                let Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } = c.appearance else {
+                let Appearance::Builtin { hair, accent, skin, body, hairstyle, hat, clothes, eyes, accessory } = c.appearance else {
                     return Err("内蔵キャラクターではありません".into());
                 };
                 let expr = s("expression").and_then(|e| serde_json::from_value(json!(e)).ok()).unwrap_or_default();
-                let look = crate::render::BuiltinLook { hair, accent, skin, body, hairstyle, hat };
+                let look = crate::render::BuiltinLook { hair, accent, skin, body, hairstyle, hat, clothes: clothes.unwrap_or(accent), eyes, accessory };
                 let w = cmd["w"].as_u64().unwrap_or(280).clamp(16, 2048) as u32;
                 let h = cmd["h"].as_u64().unwrap_or(350).clamp(16, 2048) as u32;
                 let pm = crate::render::builtin_preview(&look, expr, w, h);
@@ -568,7 +566,7 @@ impl Engine {
             "update_status" => Ok(self.update_status.lock().unwrap().clone()),
             // ---------- AI 2.0 ----------
             "ai_generate" | "ai_rewrite" | "ai_youtube" => self.ai_prepare(c, cmd)?(),
-            _ => Err(format!("unknown command: {c}")),
+            _ => self.handle_v3(c, cmd),
         }
     }
 }
@@ -613,6 +611,7 @@ impl Engine {
                 let opt = ai::AiOptions { staged: minutes >= 4.0, polish: cmd["polish"].as_bool().unwrap_or(false), assets: self.asset_files(), ..Default::default() };
                 let current = script::to_script(&self.project);
                 Ok(Box::new(move || {
+                    let _job = ai::Job::begin()?;
                     let r = ai::co_create_ex(&cfg, &[], &current, &msg, &opt, &ai::call_claude)?;
                     Ok(serde_json::to_value(r).unwrap())
                 }))
@@ -630,6 +629,7 @@ impl Engine {
                 }
                 let opt = ai::AiOptions { only_lines: lines, ..Default::default() };
                 Ok(Box::new(move || {
+                    let _job = ai::Job::begin()?;
                     let r = ai::co_create_ex(&cfg, &[], &current, &instruction, &opt, &ai::call_claude)?;
                     Ok(serde_json::to_value(r).unwrap())
                 }))
@@ -642,6 +642,7 @@ impl Engine {
                      形式: {{\"titles\": [タイトル案5つ（32文字以内）], \"description\": \"概要欄（3〜6行、最後にハッシュタグ3つ）\", \"tags\": [タグ10個], \"thumbnail_texts\": [サムネ用の短い文言5つ（10文字以内）]}}\n\n```\n{script_text}```"
                 );
                 Ok(Box::new(move || {
+                    let _job = ai::Job::begin()?;
                     let reply = ai::call_claude(&cfg, "あなたは YouTube のゆっくり動画の投稿担当です。視聴者が思わずクリックしたくなるが誇張しすぎない文言を作ります。", &[ChatMessage { role: "user".into(), content: msg }])?;
                     let mut v = first_json(&reply).ok_or("AI の出力を読めませんでした。もう一度試してください")?;
                     if let Some(d) = v["description"].as_str() {
@@ -653,7 +654,7 @@ impl Engine {
                     Ok(v)
                 }))
             }
-            _ => Err(format!("unknown command: {c}")),
+            _ => self.prepare_v3(c, cmd),
         }
     }
 }

@@ -77,6 +77,7 @@ data class SubtitleStyle(
     val bottom: Float = 0.03f,
     val font: String? = null,
     @SerialName("show_name") val showName: Boolean = true,
+    val anim: TextAnim = TextAnim.None,
 ) {
     companion object {
         /** Mirrors SubtitleStyle::preset in Rust. */
@@ -106,6 +107,88 @@ data class VideoSettings(
     val subtitle: SubtitleStyle = SubtitleStyle(),
     /** Fixed video length (null = ends with the last element). */
     @SerialName("end_lock") val endLock: Double? = null,
+    /** The speaking character steps forward. */
+    @SerialName("speaker_focus") val speakerFocus: Boolean = false,
+    /** Characters walk on / off instead of popping. */
+    @SerialName("stage_motion") val stageMotion: Boolean = true,
+)
+
+@Serializable
+enum class TextAnim(val label: String) {
+    @SerialName("none") None("なし"),
+    @SerialName("typewriter") Typewriter("1文字ずつ"),
+    @SerialName("bounce") Bounce("弾む"),
+    @SerialName("wave") Wave("波打つ"),
+    @SerialName("glow") Glow("光る"),
+}
+
+@Serializable
+enum class Eyes(val label: String) {
+    @SerialName("round") Round("ふつう"),
+    @SerialName("big") Big("ぱっちり"),
+    @SerialName("sharp") Sharp("つり目"),
+    @SerialName("sleepy") Sleepy("眠そう"),
+    @SerialName("star") Star("キラキラ"),
+}
+
+@Serializable
+enum class Accessory(val label: String) {
+    @SerialName("none") None("なし"),
+    @SerialName("glasses") Glasses("メガネ"),
+    @SerialName("sunglasses") Sunglasses("サングラス"),
+    @SerialName("hairpin") Hairpin("ヘアピン"),
+    @SerialName("headphones") Headphones("ヘッドホン"),
+    @SerialName("scarf") Scarf("マフラー"),
+}
+
+@Serializable
+enum class ShapeKind(val label: String) {
+    @SerialName("arrow") Arrow("矢印"),
+    @SerialName("bubble") Bubble("吹き出し"),
+    @SerialName("frame") Frame("枠"),
+    @SerialName("circle") Circle("丸"),
+    @SerialName("table") Table("表"),
+    @SerialName("bar_chart") BarChart("棒グラフ"),
+    @SerialName("countdown") Countdown("カウントダウン"),
+}
+
+@Serializable
+data class Chroma(val color: Rgba = Rgba(0, 255, 0), val tolerance: Float = 0.35f)
+
+/** Accent of one mora: pitch in semitones added to the automatic one, length multiplier. */
+@Serializable
+data class MoraTune(val pitch: Float = 0f, val len: Float = 1f)
+
+/** Optional settings of any item (mirrors Extra in Rust; defaults mean "unused"). */
+@Serializable
+data class Extra(
+    val group: String? = null,
+    val color: Rgba? = null,
+    @SerialName("fade_in") val fadeIn: Float = 0f,
+    @SerialName("fade_out") val fadeOut: Float = 0f,
+    @SerialName("volume_to") val volumeTo: Float? = null,
+    val echo: Float = 0f,
+    val phone: Float = 0f,
+    val denoise: Float = 0f,
+    val trim: Double = 0.0,
+    val limit: Boolean = false,
+    val crop: List<Float> = listOf(0f, 0f, 0f, 0f),
+    val chroma: Chroma? = null,
+    @SerialName("text_anim") val textAnim: TextAnim = TextAnim.None,
+    val tune: List<MoraTune> = emptyList(),
+)
+
+@Serializable
+data class Marker(val id: String, val t: Double, val text: String = "", val color: Rgba = Rgba(255, 180, 0))
+
+@Serializable
+data class Track(
+    val layer: Int,
+    val name: String = "",
+    val locked: Boolean = false,
+    val hidden: Boolean = false,
+    val muted: Boolean = false,
+    val solo: Boolean = false,
 )
 
 @Serializable
@@ -129,6 +212,8 @@ data class VoiceSpec(
     val speed: Int = 100,
     val pitch: Int = 100,
     val volume: Int = 100,
+    /** How strongly the expression colours the voice (0..1). */
+    val emotion: Float = 0f,
 )
 
 @Serializable
@@ -177,6 +262,9 @@ sealed class Appearance {
         val body: BodyType = BodyType.Manju,
         val hairstyle: HairStyle = HairStyle.Bob,
         val hat: Hat = Hat.Ribbon,
+        val clothes: Rgba? = null,
+        val eyes: Eyes = Eyes.Round,
+        val accessory: Accessory = Accessory.None,
     ) : Appearance()
 
     @Serializable @SerialName("images")
@@ -197,6 +285,7 @@ data class Character(
     val color: Rgba = Rgba(255, 255, 255),
     val outline: Rgba = Rgba(200, 20, 40),
     val scale: Float = 0.42f,
+    val flip: Boolean = false,
 )
 
 @Serializable
@@ -220,6 +309,16 @@ enum class Anim(val label: String) {
     @SerialName("slide_right") SlideRight("右から"),
     @SerialName("slide_up") SlideUp("下から"),
     @SerialName("shake") Shake("揺れ"),
+    @SerialName("wipe") Wipe("ワイプ"),
+    @SerialName("circle") Circle("円形"),
+    @SerialName("zoom") Zoom("ズーム"),
+    @SerialName("mosaic") Mosaic("モザイク"),
+    @SerialName("page") Page("ページめくり");
+
+    companion object {
+        /** The scene transitions blend two pictures; single items can't use them. */
+        val forItems = entries.filter { it < Wipe }
+    }
 }
 
 @Serializable
@@ -279,6 +378,18 @@ sealed class ItemKind {
 
     @Serializable @SerialName("effect")
     data class Effect(val effect: EffectKind, val strength: Float = 0.5f) : ItemKind()
+
+    @Serializable @SerialName("shape")
+    data class Shape(
+        val shape: ShapeKind = ShapeKind.Arrow,
+        val x: Float = 0.5f,
+        val y: Float = 0.4f,
+        val w: Float = 0.3f,
+        val h: Float = 0.25f,
+        val color: Rgba = Rgba(230, 40, 60),
+        val fill: Rgba = Rgba(255, 255, 255, 235),
+        val text: String = "",
+    ) : ItemKind()
 }
 
 @Serializable
@@ -293,6 +404,12 @@ enum class EffectKind(val label: String) {
     @SerialName("warm") Warm("暖色"),
     @SerialName("cool") Cool("寒色"),
     @SerialName("vignette") Vignette("周辺減光"),
+    @SerialName("glitch") Glitch("グリッチ"),
+    @SerialName("rain") Rain("雨"),
+    @SerialName("snow") Snow("雪"),
+    @SerialName("confetti") Confetti("紙吹雪"),
+    @SerialName("sparkle") Sparkle("キラキラ"),
+    @SerialName("old_film") OldFilm("古い映画"),
 }
 
 @Serializable
@@ -327,10 +444,12 @@ data class Item(
     @SerialName("anim_out") val animOut: Anim = Anim.None,
     val kind: ItemKind,
     val keyframes: List<Keyframe> = emptyList(),
+    val extra: Extra = Extra(),
 ) {
     val end: Double get() = start + duration
     /** Images, videos and telops can be moved in the preview and keyframed. */
-    val isVisual: Boolean get() = kind is ItemKind.Image || kind is ItemKind.Video || kind is ItemKind.Telop
+    val isVisual: Boolean get() = kind is ItemKind.Image || kind is ItemKind.Video || kind is ItemKind.Telop || kind is ItemKind.Shape
+    val hasSound: Boolean get() = kind is ItemKind.Line || kind is ItemKind.Bgm || kind is ItemKind.Se || kind is ItemKind.Video
 }
 
 object Layers {
@@ -343,12 +462,13 @@ object Layers {
     const val SE = 6
     const val VIDEO = 7
     const val EFFECT = 8
-    val names = listOf("背景", "画像", "セリフ", "テロップ", "シーン", "BGM", "効果音", "動画", "エフェクト")
+    const val SHAPE = 9
+    val names = listOf("背景", "画像", "セリフ", "テロップ", "シーン", "BGM", "効果音", "動画", "エフェクト", "図形")
 }
 
 @Serializable
 data class Project(
-    @SerialName("format_version") val formatVersion: Int = 1,
+    @SerialName("format_version") val formatVersion: Int = 2,
     val id: String,
     val name: String,
     val settings: VideoSettings = VideoSettings(),
@@ -356,7 +476,16 @@ data class Project(
     val items: List<Item> = emptyList(),
     @SerialName("ai_history") val aiHistory: List<ChatMessage> = emptyList(),
     val thumbnail: ThumbSpec? = null,
+    val markers: List<Marker> = emptyList(),
+    val tracks: List<Track> = emptyList(),
 ) {
+    fun track(layer: Int): Track = tracks.firstOrNull { it.layer == layer } ?: Track(layer)
+    /** [ids] plus everything grouped with them. */
+    fun withGroups(ids: Collection<String>): List<String> {
+        val groups = items.filter { it.id in ids }.mapNotNull { it.extra.group }.toSet()
+        return items.filter { it.id in ids || it.extra.group in groups }.map { it.id }
+    }
+
     fun character(id: String) = characters.firstOrNull { it.id == id }
 
     /** Same rule as Project::character_visible in Rust. */
@@ -389,6 +518,7 @@ data class Project(
             v += it.start
             if (it.kind !is ItemKind.Visibility && it.kind !is ItemKind.Scene) v += it.end
         }
+        v += markers.map { it.t }
         return v.sorted()
     }
 }
@@ -478,7 +608,7 @@ data class RecordStatus(
 @Serializable
 data class AiConfig(
     @SerialName("api_key") val apiKey: String = "",
-    val model: String = "claude-opus-5-5",
+    val model: String = "claude-opus-5-6",
     val endpoint: String = "https://api.anthropic.com/v1/messages",
     val effort: String = "high",
 )
@@ -504,6 +634,10 @@ data class AppConfig(
     @SerialName("subtitle_templates") val subtitleTemplates: Map<String, SubtitleStyle> = emptyMap(),
     @SerialName("library_dirs") val libraryDirs: List<String> = emptyList(),
     @SerialName("asset_tags") val assetTags: Map<String, List<String>> = emptyMap(),
+    val shortcuts: Map<String, String> = emptyMap(),
+    @SerialName("guide_done") val guideDone: Boolean = false,
+    val ripple: Boolean = false,
+    @SerialName("auto_quality") val autoQuality: Boolean = true,
 )
 
 @Serializable
@@ -519,6 +653,10 @@ data class ExportOptions(
     @SerialName("write_srt") val writeSrt: Boolean = true,
     @SerialName("write_chapters") val writeChapters: Boolean = true,
     val vertical: Boolean = false,
+    val start: Double? = null,
+    val end: Double? = null,
+    /** "" (video) | "gif" | "audio" */
+    val format: String = "",
 )
 
 @Serializable
@@ -541,7 +679,42 @@ data class AiResult(
     val errors: List<String> = emptyList(),
     val diff: List<List<String>> = emptyList(),
     val outline: String? = null,
+    val hunks: List<Hunk> = emptyList(),
 )
+
+/** One change of an AI edit that can be accepted on its own. */
+@Serializable
+data class Hunk(val line: Int, val removed: List<String> = emptyList(), val added: List<String> = emptyList(), val reason: String = "")
+
+@Serializable
+data class AiVariant(
+    val title: String,
+    val reason: String = "",
+    val script: String,
+    val hunks: List<Hunk> = emptyList(),
+    val diff: List<List<String>> = emptyList(),
+    val lines: List<List<String>> = emptyList(),
+)
+
+@Serializable
+data class AiProgress(val running: Boolean = false, val phase: String = "", val chars: Int = 0, val tail: String = "")
+
+/** A result of the script check, the export check or the AI review. */
+@Serializable
+data class Finding(val level: String, val message: String, val suggestion: String = "", val t: Double = 0.0, val id: String? = null)
+
+@Serializable
+data class ProjectTemplate(val id: String, val name: String, val about: String = "", val user: Boolean = false)
+
+@Serializable
+data class BuiltinSound(val path: String, val name: String, val use: String = "")
+
+@Serializable
+data class ImportedLine(val character: String, val text: String, val expression: Expression = Expression.Normal)
+
+@Serializable
+data class Mora(val kana: String, val pause: Boolean = false, val pitch: Float = 0f)
+
 
 @Serializable
 data class AiOptions(

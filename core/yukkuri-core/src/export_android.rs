@@ -3,7 +3,6 @@
 
 #![cfg(target_os = "android")]
 
-use crate::audio;
 use crate::export::ExportOptions;
 use crate::model::Project;
 use crate::render::{to_rgba, FrameContext, Renderer};
@@ -171,12 +170,11 @@ pub fn export(project: &Project, voices: &HashMap<String, Voiced>, renderer: &Re
     let w = (ow & !15).max(16) as usize;
     let h = (oh & !1).max(16) as usize;
     let fps = opt.fps.unwrap_or(project.settings.fps).max(1);
-    let total = ((project.duration() + 0.3) * fps as f64).ceil() as u64;
+    let (start, len) = crate::export::time_range(project, opt)?;
+    let total = (len * fps as f64).ceil() as u64;
 
     // ---- audio first (kept in memory) ----
-    let clips: HashMap<String, audio::Clip> = voices.iter().map(|(k, v)| (k.clone(), v.clip.clone())).collect();
-    let ext = crate::export::load_external_audio(project);
-    let (l, r) = audio::mix_project(project, &clips, &ext, opt.normalize_loudness);
+    let (l, r) = crate::export::range_audio(project, voices, opt)?;
     let mut audio_samples = vec![];
     let mut audio_fmt = None;
     unsafe {
@@ -257,7 +255,7 @@ pub fn export(project: &Project, voices: &HashMap<String, Voiced>, renderer: &Re
                 break;
             }
             let end = (f + batch).min(total);
-            let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| crate::export::frame_rgba(renderer, &ctx, i as f64 / fps as f64, w as u32, h as u32, opt.vertical)).collect();
+            let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|i| crate::export::frame_rgba(renderer, &ctx, start + i as f64 / fps as f64, w as u32, h as u32, opt.vertical)).collect();
             for (k, fr) in frames.iter().enumerate() {
                 if color == 21 {
                     rgba_to_nv12(fr, w, h, &mut yuv);
@@ -321,9 +319,9 @@ pub fn export(project: &Project, voices: &HashMap<String, Voiced>, renderer: &Re
         }
     }
     if opt.write_srt {
-        let _ = std::fs::write(std::path::Path::new(&opt.path).with_extension("srt"), crate::export::srt(project));
+        let _ = std::fs::write(std::path::Path::new(&opt.path).with_extension("srt"), crate::export::srt_range(project, start, start + len));
     }
-    if opt.write_chapters {
+    if opt.write_chapters && opt.start.is_none() && opt.end.is_none() {
         let _ = std::fs::write(std::path::Path::new(&opt.path).with_extension("chapters.txt"), crate::export::youtube_chapters(project));
     }
     Ok(())

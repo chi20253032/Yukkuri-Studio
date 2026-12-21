@@ -48,6 +48,12 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
     var loud by remember { mutableStateOf(true) }
     var srt by remember { mutableStateOf(true) }
     var vertical by remember { mutableStateOf(false) }
+    var format by remember { mutableStateOf("") }
+    var range by remember { mutableStateOf(false) }
+    var from by remember { mutableStateOf(state.time.coerceAtMost((p.duration - 1).coerceAtLeast(0.0))) }
+    var to by remember { mutableStateOf(p.duration) }
+    var findings by remember { mutableStateOf<List<Finding>>(emptyList()) }
+    LaunchedEffect(p) { state.preflight { findings = it } }
     val st = state.exportStatus
     val encoderNames = mapOf(
         "auto" to "自動（GPU があればハードウェア）", "libx264" to "H.264 (CPU・高画質)", "libx265" to "H.265/HEVC 10bit (CPU)", "h264_nvenc" to "H.264 NVIDIA NVENC (高速)",
@@ -61,19 +67,46 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
         text = {
             Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!ffmpeg) Text("⚠ ffmpeg が見つかりません（インストーラー版には同梱されています）", color = MaterialTheme.colorScheme.error)
+                if (findings.isNotEmpty()) {
+                    val errors = findings.count { it.level == "error" }
+                    Surface(shape = RoundedCornerShape(16.dp), color = if (errors > 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                            Text(if (errors > 0) "書き出す前に確認してください" else "書き出し前チェック", style = MaterialTheme.typography.titleSmall)
+                            findings.sortedBy { listOf("error", "warning").indexOf(it.level).let { i -> if (i < 0) 9 else i } }.take(5).forEach { f -> FindingRow(state, f, onClose) }
+                            if (findings.size > 5) TextButton(onClick = { state.showFindings = "書き出し前チェック" to findings; onClose() }) { Text("ほか ${findings.size - 5} 件を見る") }
+                        }
+                    }
+                } else Text("✓ 書き出し前チェック: 問題ありません", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("" to "動画", "gif" to "GIF", "audio" to "音声だけ").forEach { (f, l) ->
+                        FilterChip(selected = format == f, onClick = {
+                            format = f
+                            val ext = when (f) { "gif" -> "gif"; "audio" -> "wav"; else -> if (encoder == "prores_ks") "mov" else "mp4" }
+                            if (path.isNotBlank()) path = path.substringBeforeLast('.') + "." + ext
+                            // a whole video as GIF is far too large
+                            if (f == "gif" && !range && p.duration > 15) { range = true; to = (from + 5).coerceAtMost(p.duration) }
+                        }, label = { Text(l) })
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(path, { path = it }, label = { Text("保存先") }, singleLine = true, modifier = Modifier.weight(1f))
                     IconButton(onClick = {
-                        state.launch { state.platform.pickSave("書き出し先", p.name + ".mp4", if (encoder == "prores_ks") "mov" else "mp4")?.let { path = it } }
+                        state.launch { state.platform.pickSave("書き出し先", p.name, when (format) { "gif" -> "gif"; "audio" -> "wav"; else -> if (encoder == "prores_ks") "mov" else "mp4" })?.let { path = it } }
                     }) { Icon(Icons.Filled.FolderOpen, "参照") }
                 }
-                EnumDropdown("エンコーダー", encoder, encoders, { encoderNames[it] ?: it }, { encoder = it })
-                EnumDropdown(
+                SwitchRow("一部分だけ書き出す", range) { range = it }
+                if (range) {
+                    NumberField("開始 (秒)", from) { from = it.coerceIn(0.0, p.duration) }
+                    NumberField("終了 (秒)", to) { to = it.coerceIn(0.0, p.duration) }
+                    if (to - from < 0.1) Text("終了は開始より後にしてください", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (format == "") EnumDropdown("エンコーダー", encoder, encoders, { encoderNames[it] ?: it }, { encoder = it })
+                if (format == "") EnumDropdown(
                     "解像度", res, listOf("project", "1080", "1440", "2160", "4320"),
                     { if (it == "project") "プロジェクト (${p.settings.width}×${p.settings.height})" else mapOf("1080" to "FHD (1080p)", "1440" to "WQHD (1440p)", "2160" to "4K (2160p)", "4320" to "8K (4320p)")[it] ?: it }, { res = it },
                 )
-                EnumDropdown("フレームレート", fps, listOf(24, 30, 60, 120), { "$it fps" }, { fps = it })
-                LabeledSlider("画質 (CRF/CQ: 小さいほど高画質)", crf, 0f..40f) { crf = it }
+                if (format == "") EnumDropdown("フレームレート", fps, listOf(24, 30, 60, 120), { "$it fps" }, { fps = it })
+                if (format == "") LabeledSlider("画質 (CRF/CQ: 小さいほど高画質)", crf, 0f..40f) { crf = it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(loud, { loud = it }); Spacer(Modifier.width(8.dp)); Text("ラウドネス自動調整 (${p.settings.targetLufs} LUFS)")
                 }
@@ -87,6 +120,8 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
                         Text("画面を縦に再構成し、字幕を大きく下部に配置します", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                if (format == "gif") Text("GIF は音が出ません。幅 640・15fps で書き出します。短い場面向けです。", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { onClose(); state.showBundle = true }) { Icon(Icons.Filled.FolderZip, null); Spacer(Modifier.width(6.dp)); Text("サムネイルや字幕もまとめて書き出す") }
                 if (st != null) {
                     val prog = if (st.total > 0) st.done.toFloat() / st.total else 0f
                     if (st.running) {
@@ -108,17 +143,29 @@ fun ExportDialog(state: AppState, onClose: () -> Unit) {
                 val opts = {
                     val h = res.toIntOrNull()
                     val w = h?.let { (it.toLong() * p.settings.width / p.settings.height).toInt() and 1.inv() }
-                    ExportOptions(path = path, encoder = encoder, crf = crf.toInt(), width = w, height = h, fps = fps, normalizeLoudness = loud, writeSrt = srt, writeChapters = srt, vertical = vertical)
+                    ExportOptions(path = path, encoder = encoder, crf = crf.toInt(), width = w, height = h, fps = fps, normalizeLoudness = loud, writeSrt = srt, writeChapters = srt, vertical = vertical,
+                        format = format, start = if (range) from else null, end = if (range) to else null).let {
+                        if (format == "gif") it.copy(width = 640, height = (640L * p.settings.height / p.settings.width.coerceAtLeast(1)).toInt() / 2 * 2, fps = 15, writeSrt = false, writeChapters = false) else it
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { state.enqueueExport(opts()); onClose() }, enabled = path.isNotBlank()) { Text("キューに追加") }
-                    Button(onClick = { state.startExport(opts()) }, enabled = path.isNotBlank(), shapes = ButtonDefaults.shapes()) { Text("書き出し開始") }
+                    OutlinedButton(onClick = { state.enqueueExport(opts()); onClose() }, enabled = path.isNotBlank() && (!range || to - from >= 0.1)) { Text("キューに追加") }
+                    Button(onClick = { state.startExport(opts()) }, enabled = path.isNotBlank() && (!range || to - from >= 0.1), shapes = ButtonDefaults.shapes()) { Text("書き出し開始") }
                 }
             }
         },
         dismissButton = { if (st?.running != true) TextButton(onClick = onClose) { Text("閉じる") } },
     )
 }
+
+private val AI_MODELS = mapOf(
+    "claude-opus-5-6" to "Opus 5.6（おすすめ）", "claude-sonnet-5-6" to "Sonnet 5.6（速い・安い）", "claude-haiku-5-5" to "Haiku 5.5（いちばん安い）",
+    "claude-fable-5-2" to "Fable 5.2（最高性能・高め）", "claude-opus-5-5" to "Opus 5.5（前の世代）", "claude-sonnet-5-5" to "Sonnet 5.5（前の世代）",
+)
+private val AI_NOTES = mapOf(
+    "claude-opus-5-6" to "このモデルは、API 側で会話データを30日間保存する設定の組織でだけ使えます。エラーになるときは Opus 5.5 を選んでください。",
+    "claude-fable-5-2" to "このモデルは、API 側で会話データを30日間保存する設定の組織でだけ使えます。",
+)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -200,8 +247,9 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                                 c.ai.apiKey, { c = c.copy(ai = c.ai.copy(apiKey = it.trim())) }, label = { Text("Anthropic API キー") }, singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
                             )
-                            EnumDropdown("モデル", c.ai.model, listOf("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"), { it }, { c = c.copy(ai = c.ai.copy(model = it)) })
+                            EnumDropdown("モデル", c.ai.model, listOf("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"), { AI_MODELS[it] ?: it }, { c = c.copy(ai = c.ai.copy(model = it)) })
                             EnumDropdown("思考の深さ", c.ai.effort, listOf("low", "medium", "high", "xhigh", "max"), { it }, { c = c.copy(ai = c.ai.copy(effort = it)) })
+                            Text(AI_NOTES[c.ai.model] ?: "", style = MaterialTheme.typography.bodySmall)
                             Text("API キーはこの PC の設定ファイルにのみ保存されます。", style = MaterialTheme.typography.bodySmall)
                         }
                         2 -> {
@@ -229,6 +277,8 @@ fun SettingsDialog(state: AppState, onClose: () -> Unit) {
                             Section("表示")
                             EnumDropdown("テーマ", c.theme, listOf("system", "light", "dark"), { mapOf("system" to "システムに合わせる", "light" to "ライト", "dark" to "ダーク")[it]!! }, { c = c.copy(theme = it) })
                             LabeledSlider("自動保存の間隔（秒）", c.autosaveSeconds.toFloat(), 15f..600f) { c = c.copy(autosaveSeconds = it.toInt()) }
+                            SwitchRow("再生が追いつかないとき、プレビューを自動で軽くする", c.autoQuality, "書き出しの画質には影響しません") { c = c.copy(autoQuality = it) }
+                            SwitchRow("削除したら後ろを詰める", c.ripple) { c = c.copy(ripple = it) }
                             Section("GPU")
                             val g = state.gpu
                             if (g == null || !g.available) {
@@ -291,9 +341,11 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
                 LabeledSlider("話速", c.voice.speed.toFloat(), 50f..300f) { c = c.copy(voice = c.voice.copy(speed = it.toInt())) }
                 LabeledSlider("高さ", c.voice.pitch.toFloat(), 50f..200f) { c = c.copy(voice = c.voice.copy(pitch = it.toInt())) }
                 LabeledSlider("音量", c.voice.volume.toFloat(), 0f..200f) { c = c.copy(voice = c.voice.copy(volume = it.toInt())) }
+                LabeledSlider("表情を声に出す", c.voice.emotion, 0f..1f, { if (it < 0.01f) "なし" else (it * 100).toInt().toString() + "%" }) { c = c.copy(voice = c.voice.copy(emotion = it)) }
                 Section("見た目")
                 EnumDropdown("位置", c.side, Side.entries, { mapOf(Side.Left to "左", Side.Right to "右", Side.Center to "中央", Side.Hidden to "非表示")[it]!! }, { c = c.copy(side = it) })
                 LabeledSlider("大きさ", c.scale, 0.1f..1f, { (it * 100).toInt().toString() + "%" }) { c = c.copy(scale = it) }
+                SwitchRow("左右の向きを反転", c.flip) { c = c.copy(flip = it) }
                 ColorField("字幕の文字色", c.color) { c = c.copy(color = it) }
                 ColorField("字幕の縁取り色 / テーマ色", c.outline) { c = c.copy(outline = it) }
                 when (val a = c.appearance) {
@@ -311,8 +363,12 @@ fun CharacterDialog(state: AppState, initial: Character, onClose: () -> Unit) {
                         EnumDropdown("体型", a.body, BodyType.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(body = it)) })
                         EnumDropdown("髪型", a.hairstyle, HairStyle.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(hairstyle = it)) })
                         EnumDropdown("頭の飾り", a.hat, Hat.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(hat = it)) })
+                        EnumDropdown("目", a.eyes, Eyes.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(eyes = it)) })
+                        EnumDropdown("小物", a.accessory, Accessory.entries.toList(), { it.label }, { c = c.copy(appearance = a.copy(accessory = it)) })
                         ColorField("髪の色", a.hair) { c = c.copy(appearance = a.copy(hair = it)) }
-                        ColorField("服・リボンの色", a.accent) { c = c.copy(appearance = a.copy(accent = it)) }
+                        ColorField("リボン・飾りの色", a.accent) { c = c.copy(appearance = a.copy(accent = it)) }
+                        ColorField("服の色", a.clothes ?: a.accent) { c = c.copy(appearance = a.copy(clothes = it)) }
+                        if (a.clothes != null) TextButton(onClick = { c = c.copy(appearance = a.copy(clothes = null)) }) { Text("服の色を飾りと同じにする") }
                         ColorField("肌の色", a.skin) { c = c.copy(appearance = a.copy(skin = it)) }
                         OutlinedButton(onClick = {
                             state.launch { state.platform.pickDirectory("立ち絵フォルダ（base.png, eyes_open.png, mouth_a.png …）")?.let { c = c.copy(appearance = Appearance.Images(it)) } }
@@ -391,7 +447,10 @@ fun ProjectSettingsDialog(state: AppState, onClose: () -> Unit) {
                 LabeledSlider("セリフの間隔（秒）", s.lineGap.toFloat(), 0f..2f, { ((it * 100).toInt() / 100.0).toString() }) { s = s.copy(lineGap = it.toDouble()) }
                 LabeledSlider("目標ラウドネス（LUFS）", s.targetLufs.toFloat(), -24f..-9f) { s = s.copy(targetLufs = it.toDouble()) }
                 LabeledSlider("BGM 自動ダッキング", s.ducking.toFloat(), 0f..1f, { (it * 100).toInt().toString() + "%" }) { s = s.copy(ducking = it.toDouble()) }
+                SwitchRow("話しているキャラを前に出す", s.speakerFocus, "話していないキャラは少し下がって暗くなります") { s = s.copy(speakerFocus = it) }
+                SwitchRow("登場・退場を歩いて動かす", s.stageMotion) { s = s.copy(stageMotion = it) }
                 Section("字幕")
+                EnumDropdown("字幕の動き", s.subtitle.anim, TextAnim.entries, { it.label }, { s = s.copy(subtitle = s.subtitle.copy(anim = it)) })
                 EnumDropdown("デザイン", "", SubtitleStyle.presets.map { it.first }, { id -> SubtitleStyle.presets.firstOrNull { it.first == id }?.second ?: "プリセットを選ぶ" }, { id ->
                     s = s.copy(subtitle = SubtitleStyle.preset(id).copy(karaoke = s.subtitle.karaoke, font = s.subtitle.font, ruby = s.subtitle.ruby, showName = s.subtitle.showName))
                 })

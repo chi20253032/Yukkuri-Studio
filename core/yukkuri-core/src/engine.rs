@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex, RwLock};
 #[path = "engine_ext.rs"]
 mod ext;
 pub use ext::guess_expression;
+#[path = "engine_v3.rs"]
+mod v3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RecentEntry {
@@ -45,6 +47,16 @@ pub struct AppConfig {
     pub library_dirs: Vec<String>,
     /// User tags per asset path.
     pub asset_tags: BTreeMap<String, Vec<String>>,
+    /// Changed keyboard shortcuts (action → keys).
+    pub shortcuts: BTreeMap<String, String>,
+    /// The first-run guide was finished or skipped.
+    pub guide_done: bool,
+    /// Deleting closes the gap by default.
+    pub ripple: bool,
+    /// Lower the preview quality automatically when the computer can't keep up.
+    pub auto_quality: bool,
+    /// Version an update was started for (checked at the next start).
+    pub pending_update: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -60,6 +72,11 @@ impl Default for AppConfig {
             subtitle_templates: BTreeMap::new(),
             library_dirs: vec![],
             asset_tags: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
+            guide_done: false,
+            ripple: false,
+            auto_quality: true,
+            pending_update: None,
         }
     }
 }
@@ -82,8 +99,11 @@ pub struct Engine {
     pub project: Project,
     pub path: Option<String>,
     pub dirty: bool,
-    undo: Vec<Project>,
-    redo: Vec<Project>,
+    /// (what was changed afterwards, project before the change)
+    undo: Vec<(String, Project)>,
+    redo: Vec<(String, Project)>,
+    op: String,
+    frames: Mutex<FrameCache>,
     voices: HashMap<String, Cached>,
     pub config: AppConfig,
     data_dir: PathBuf,
@@ -101,16 +121,33 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn voice_key(p: &Project, line: &Line) -> String {
+/// Recently rendered preview frames, valid for one exact project state.
+#[derive(Default)]
+struct FrameCache {
+    project: Option<Project>,
+    frames: HashMap<(u64, u32, u32), Arc<Vec<u8>>>,
+    bytes: usize,
+}
+
+impl FrameCache {
+    const LIMIT: usize = if cfg!(target_os = "android") { 32 << 20 } else { 128 << 20 };
+    fn clear(&mut self) {
+        *self = FrameCache::default();
+    }
+}
+
+fn voice_key(p: &Project, it: &Item, line: &Line) -> String {
     let ch = p.character(&line.character);
     format!(
-        "{}|{:?}|{:?}|{:?}|{:?}|{}",
+        "{}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}",
         line.text,
         line.reading,
         line.speed,
         line.pitch,
         ch.map(|c| (&c.voice.engine, &c.voice.voice, c.voice.speed, c.voice.pitch)),
-        kana::to_reading(line.reading.as_deref().unwrap_or(&line.text))
+        kana::to_reading(line.reading.as_deref().unwrap_or(&line.text)),
+        ch.filter(|c| c.voice.emotion > 0.0).map(|c| (line.expression.name(), c.voice.emotion)),
+        it.extra.tune
     )
 }
 
@@ -138,9 +175,39 @@ pub fn template(name: &str) -> Project {
             p.name = "雑談".into();
             p.settings.background = Background::Gradient { top: Rgba(255, 200, 220, 255), bottom: Rgba(190, 150, 240, 255) };
         }
+        "news" => {
+            p.name = "ニュース".into();
+            p.settings.background = Background::Gradient { top: Rgba(20, 60, 120, 255), bottom: Rgba(5, 15, 40, 255) };
+            p.settings.subtitle = SubtitleStyle::preset("news");
+        }
+        "story" => {
+            p.name = "考察動画".into();
+            p.settings.background = Background::Gradient { top: Rgba(30, 24, 48, 255), bottom: Rgba(6, 6, 14, 255) };
+            p.settings.speaker_focus = true;
+            p.items.push(Item::new(layers::BGM, 0.0, 3.0, ItemKind::Bgm { path: "builtin:bgm/mystery".into(), volume: 0.3 }));
+        }
+        "ranking" => {
+            const SCRIPT: &str = "@bgm \"builtin:bgm/pop\" volume=0.25\n\
+                @scene \"オープニング\" transition=zoom\n@telop \"〇〇ランキング TOP3\" duration=4 motion=bounce\nreimu(happy): 今日は〇〇ランキングを発表するわ！\nmarisa: 楽しみだぜ！\n\
+                @scene \"第3位\" transition=wipe\n@se \"builtin:se/drumroll\"\n@telop \"第3位\" duration=3\nreimu: 第3位は、〇〇！\nmarisa(surprised): ここで来たか！\n\
+                @scene \"第2位\" transition=wipe\n@se \"builtin:se/drumroll\"\n@telop \"第2位\" duration=3\nreimu: 第2位は、〇〇！\nmarisa(smug): 予想どおりだぜ。\n\
+                @scene \"第1位\" transition=circle\n@se \"builtin:se/tada\"\n@effect confetti duration=4\n@telop \"第1位\" duration=4 motion=glow\nreimu(happy): そして第1位は、〇〇！\nmarisa(happy): おめでとうだぜ！\n";
+            let chars = p.characters.clone();
+            let head: String = script::to_script(&p).lines().filter(|l| l.starts_with("@project") || l.starts_with("@character") || l.starts_with("@bg ")).map(|l| format!("{l}\n")).collect();
+            if let Ok(mut q) = script::parse(&(head + SCRIPT)) {
+                q.id = p.id.clone();
+                q.settings = p.settings.clone();
+                q.characters = chars;
+                p = q;
+            }
+            p.name = "ランキング".into();
+        }
         _ => {
             p.name = "解説動画".into();
         }
+    }
+    for c in p.characters.iter_mut() {
+        c.voice.emotion = 0.6;
     }
     p
 }
@@ -155,6 +222,8 @@ impl Engine {
             dirty: false,
             undo: vec![],
             redo: vec![],
+            op: String::new(),
+            frames: Mutex::new(FrameCache::default()),
             voices: HashMap::new(),
             config,
             data_dir,
@@ -169,13 +238,17 @@ impl Engine {
         }
     }
 
+    fn locked_lanes(&self) -> Vec<u32> {
+        self.project.tracks.iter().filter(|t| t.locked).map(|t| t.layer).collect()
+    }
+
     fn save_config(&self) {
         let _ = std::fs::create_dir_all(&self.data_dir);
         let _ = std::fs::write(self.data_dir.join("config.json"), serde_json::to_string_pretty(&self.config).unwrap());
     }
 
     fn checkpoint(&mut self) {
-        self.undo.push(self.project.clone());
+        self.undo.push((self.op.clone(), self.project.clone()));
         if self.undo.len() > 500 {
             self.undo.remove(0);
         }
@@ -221,7 +294,7 @@ impl Engine {
             .project
             .items
             .iter()
-            .filter_map(|i| i.as_line().map(|l| (i.id.clone(), voice_key(&self.project, l), l.clone())))
+            .filter_map(|i| i.as_line().map(|l| (i.id.clone(), voice_key(&self.project, i, l), l.clone())))
             .filter(|(id, key, _)| self.voices.get(id).is_none_or(|c| &c.key != key))
             .collect();
         // reuse audio by content: items get new ids on script apply / paste, the voice is the same
@@ -231,6 +304,9 @@ impl Engine {
             let v = by_key[&key].clone();
             self.voices.insert(id, Cached { key, voiced: v });
         }
+        if !jobs.is_empty() || self.voices.len() != self.project.lines().len() {
+            self.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         let cfg = self.config.engines.clone();
         let proj = self.project.clone();
         use rayon::prelude::*;
@@ -238,7 +314,8 @@ impl Engine {
             .into_par_iter()
             .map(|(id, key, line)| {
                 let ch = proj.character(&line.character).cloned().unwrap_or_else(Character::preset_a);
-                (id, key, voice::synth_line(&cfg, &ch, &line))
+                let tune = proj.item(&id).map(|i| i.extra.tune.clone()).unwrap_or_default();
+                (id, key, voice::synth_line_tuned(&cfg, &ch, &line, &tune))
             })
             .collect();
         let mut fell_back = false;
@@ -296,9 +373,39 @@ impl Engine {
     }
 
     pub fn render_rgba(&self, t: f64, w: u32, h: u32) -> Vec<u8> {
-        let voices = self.voices();
+        // video frames decode in the background and may not be ready yet: never keep those
+        let cacheable = !self.project.items.iter().any(|i| matches!(i.kind, ItemKind::Video { .. }) && i.start <= t && i.end() + 0.1 >= t);
+        let key = (t.to_bits(), w, h);
+        {
+            let mut c = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+            if c.project.as_ref() != Some(&self.project) {
+                c.clear();
+                c.project = Some(self.project.clone());
+            }
+            if let Some(f) = c.frames.get(&key).filter(|_| cacheable) {
+                return (**f).clone();
+            }
+        }
+        // only the voices heard around `t` are needed (copying all of them was the slowest part)
+        let voices: HashMap<String, Voiced> = self
+            .project
+            .items
+            .iter()
+            .filter(|i| i.as_line().is_some() && i.start <= t + 0.5 && i.end() >= t - 3.0)
+            .filter_map(|i| self.voices.get(&i.id).map(|v| (i.id.clone(), v.voiced.clone())))
+            .collect();
         let pm = self.renderer.render(&FrameContext { project: &self.project, voices: &voices }, t, w, h);
-        crate::render::to_rgba(&pm)
+        let out = crate::render::to_rgba(&pm);
+        if cacheable {
+            let mut c = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+            if c.bytes + out.len() > FrameCache::LIMIT {
+                c.frames.clear();
+                c.bytes = 0;
+            }
+            c.bytes += out.len();
+            c.frames.insert(key, Arc::new(out.clone()));
+        }
+        out
     }
 
     fn add_recent(&mut self, path: &str) {
@@ -348,9 +455,26 @@ impl Engine {
         } else {
             serde_json::from_str(&s).map_err(|e| format!("プロジェクトファイルを読めません（壊れている可能性があります。設定のバックアップから復元できます）: {e}"))?
         };
+        if p.format_version > PROJECT_FORMAT_VERSION {
+            return Err("このプロジェクトは新しいバージョンの Yukkuri Studio で保存されています。アプリをアップデートしてから開いてください".into());
+        }
+        if p.format_version < PROJECT_FORMAT_VERSION {
+            // keep the file exactly as the older version wrote it
+            if lower.ends_with(".ykproj") {
+                let d = self.data_dir.join("backups").join(&p.id);
+                let copy = d.join(format!("v{}形式-元のまま.ykproj", p.format_version));
+                if !copy.exists() {
+                    let _ = std::fs::create_dir_all(&d);
+                    let _ = std::fs::write(&copy, &bytes);
+                }
+            }
+            p.format_version = PROJECT_FORMAT_VERSION;
+        }
+        p.items.iter_mut().for_each(Item::sanitize);
         if let Some(base) = fp.parent() {
             crate::files::to_absolute(&mut p, base);
         }
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.project = p;
         self.path = if lower.ends_with(".ykproj") { Some(path.into()) } else { None };
         self.undo.clear();
@@ -375,6 +499,8 @@ impl Engine {
             "project": self.project,
             "path": self.path,
             "dirty": self.dirty,
+            "undo_label": self.undo.last().map(|u| u.0.clone()),
+            "redo_label": self.redo.last().map(|u| u.0.clone()),
             "can_undo": !self.undo.is_empty(),
             "can_redo": !self.redo.is_empty(),
             "duration": self.project.duration(),
@@ -384,7 +510,10 @@ impl Engine {
 
     /// Dispatch one JSON command. Afterwards every element is kept inside the video's time range.
     pub fn handle(&mut self, cmd: &Value) -> Result<Value, String> {
-        let mut r = self.handle_inner(cmd);
+        let name = cmd["cmd"].as_str().unwrap_or_default();
+        self.op = v3::label(name, cmd);
+        let filtered = self.guard_locked(name, cmd)?;
+        let mut r = self.handle_inner(filtered.as_ref().unwrap_or(cmd));
         let before = self.project.clone();
         self.project.clamp_to_bounds();
         if before != self.project {
@@ -414,6 +543,7 @@ impl Engine {
             "set_config" => {
                 let mut cfg: AppConfig = serde_json::from_value(cmd["config"].clone()).map_err(|e| e.to_string())?;
                 cfg.recent = self.config.recent.clone();
+                cfg.pending_update = self.config.pending_update.clone();
                 if cfg.user_dict != self.config.user_dict {
                     kana::set_user_dict(cfg.user_dict.clone());
                     self.voices.clear();
@@ -436,7 +566,7 @@ impl Engine {
                 Ok(json!({}))
             }
             "new_project" => {
-                self.project = template(&s("template").unwrap_or_default());
+                self.project = self.from_template(&s("template").unwrap_or_default())?;
                 if let Some(n) = s("name") {
                     if !n.trim().is_empty() {
                         self.project.name = n;
@@ -498,8 +628,9 @@ impl Engine {
                 let shift = dur + self.project.settings.line_gap;
                 let after_end = s("after").is_some();
                 if after_end {
+                    let locked = self.locked_lanes();
                     for it in self.project.items.iter_mut() {
-                        if it.start >= start - 1e-6 {
+                        if it.start >= start - 1e-6 && !locked.contains(&it.layer) {
                             it.start += shift;
                         }
                     }
@@ -544,6 +675,7 @@ impl Engine {
             "move_item" => {
                 let id = s("id").ok_or("id が必要です")?;
                 self.checkpoint();
+                let old = self.project.item(&id).cloned();
                 let it = self.project.item_mut(&id).ok_or("アイテムが見つかりません")?;
                 if let Some(t) = cmd["start"].as_f64() {
                     it.start = t;
@@ -555,6 +687,21 @@ impl Engine {
                     it.layer = l as u32;
                 }
                 it.sanitize();
+                // the rest of the group follows a pure move
+                if let Some(o) = old.filter(|o| o.extra.group.is_some() && cmd["duration"].is_null()) {
+                    let list = self.project.with_groups(std::slice::from_ref(&id));
+                    let mut d = self.project.item(&id).map_or(0.0, |i| i.start) - o.start;
+                    let free: Vec<bool> = self.project.items.iter().map(|i| i.id != id && list.contains(&i.id) && !self.project.locked(i.layer)).collect();
+                    let first = self.project.items.iter().zip(&free).filter(|(_, f)| **f).map(|(i, _)| i.start).fold(o.start, f64::min);
+                    d = d.max(-first);
+                    for (i, f) in self.project.items.iter_mut().zip(free) {
+                        if f {
+                            i.start += d;
+                        } else if i.id == id {
+                            i.start = o.start + d;
+                        }
+                    }
+                }
                 self.project.sort_items();
                 Ok(self.state())
             }
@@ -567,8 +714,9 @@ impl Engine {
                         let it = self.project.items.remove(pos);
                         if ripple && it.as_line().is_some() {
                             let shift = it.duration + self.project.settings.line_gap;
+                            let locked = self.locked_lanes();
                             for o in self.project.items.iter_mut() {
-                                if o.start >= it.end() - 1e-6 {
+                                if o.start >= it.end() - 1e-6 && !locked.contains(&o.layer) {
                                     o.start = (o.start - shift).max(0.0);
                                 }
                             }
@@ -657,16 +805,16 @@ impl Engine {
                 Ok(self.state())
             }
             "undo" => {
-                if let Some(p) = self.undo.pop() {
-                    self.redo.push(std::mem::replace(&mut self.project, p));
+                if let Some((l, p)) = self.undo.pop() {
+                    self.redo.push((l, std::mem::replace(&mut self.project, p)));
                     self.dirty = true;
                     self.mix_cache = None;
                 }
                 Ok(self.state())
             }
             "redo" => {
-                if let Some(p) = self.redo.pop() {
-                    self.undo.push(std::mem::replace(&mut self.project, p));
+                if let Some((l, p)) = self.redo.pop() {
+                    self.undo.push((l, std::mem::replace(&mut self.project, p)));
                     self.dirty = true;
                     self.mix_cache = None;
                 }
@@ -819,9 +967,14 @@ impl Engine {
                 }
                 // the AI conversation belongs to the project, not to the script
                 p.ai_history = self.project.ai_history.clone();
+                script::keep_extras(&self.project, &mut p);
+                p.thumbnail = self.project.thumbnail.clone();
                 // keep the user's character assets when ids match
                 for c in p.characters.iter_mut() {
                     if let Some(old) = self.project.character(&c.id) {
+                        if !src.contains("emotion=") {
+                            c.voice.emotion = old.voice.emotion;
+                        }
                         if matches!(old.appearance, Appearance::Images { .. }) && matches!(c.appearance, Appearance::Builtin { .. }) {
                             c.appearance = old.appearance.clone();
                         }

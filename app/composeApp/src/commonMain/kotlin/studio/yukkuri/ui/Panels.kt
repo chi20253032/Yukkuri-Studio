@@ -70,7 +70,7 @@ fun Inspector(state: AppState, modifier: Modifier) {
                 Text("ショートカット（F1 で一覧）", style = MaterialTheme.typography.titleSmall)
                 listOf(
                     "Enter" to "セリフ追加", "Tab" to "話者切替", "Space" to "再生 / 停止", "S" to "再生位置で分割",
-                    "Ctrl+C / V" to "コピー / 貼り付け", "Shift+Delete" to "詰めて削除", "Alt+ドラッグ" to "スナップ無効",
+                    "Ctrl+K" to "コマンドを探す", "Ctrl+C / V" to "コピー / 貼り付け", "Shift+Delete" to "詰めて削除", "Alt+ドラッグ" to "スナップ無効",
                 ).forEach { (k, v) ->
                     Row { Text(k, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(130.dp)); Text(v, style = MaterialTheme.typography.bodySmall) }
                 }
@@ -89,7 +89,9 @@ fun Inspector(state: AppState, modifier: Modifier) {
                 }
                 HorizontalDivider()
             }
-            key(item.id, item.start, item.duration, item.kind, item.keyframes) { ItemEditor(state, p, item) }
+            key(item.id, item.start, item.duration, item.kind, item.keyframes, item.extra) { ItemEditor(state, p, item) }
+            HorizontalDivider()
+            OrganizeRow(state, p, many > 1)
         }
     }
 }
@@ -174,6 +176,7 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
                 Text(if (k.visible) "ここから立ち絵を表示" else "ここから立ち絵を隠す（声と字幕はそのまま）")
             }
         }
+        is ItemKind.Shape -> ShapeEditor(k) { draft = draft.copy(kind = it) }
         is ItemKind.Effect -> {
             EnumDropdown("エフェクト", k.effect, EffectKind.entries.toList(), { it.label }, { draft = draft.copy(kind = k.copy(effect = it)) })
             LabeledSlider("強さ", k.strength, 0f..1f, { (it * 100).toInt().toString() + "%" }) { draft = draft.copy(kind = k.copy(strength = it)) }
@@ -189,13 +192,14 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
             }
         }
     }
+    ExtraEditor(state, p, item, draft) { draft = it }
     HorizontalDivider()
     if (draft.kind !is ItemKind.Line) {
         NumberField("開始 (秒)", draft.start) { draft = draft.copy(start = it.coerceAtLeast(0.0)) }
         NumberField("長さ (秒)", draft.duration) { draft = draft.copy(duration = it.coerceAtLeast(0.05)) }
-        if (draft.kind is ItemKind.Telop || draft.kind is ItemKind.Image || draft.kind is ItemKind.Video) {
-            EnumDropdown("登場", draft.animIn, Anim.entries, { it.label }, { draft = draft.copy(animIn = it) })
-            EnumDropdown("退場", draft.animOut, Anim.entries, { it.label }, { draft = draft.copy(animOut = it) })
+        if (draft.isVisual) {
+            EnumDropdown("登場", draft.animIn, Anim.forItems, { it.label }, { draft = draft.copy(animIn = it) })
+            EnumDropdown("退場", draft.animOut, Anim.forItems, { it.label }, { draft = draft.copy(animOut = it) })
         }
     } else {
         Text("開始 ${formatTime(item.start)} ・ 長さ ${formatTime(item.duration)}（音声に合わせて自動）", style = MaterialTheme.typography.bodySmall)
@@ -207,7 +211,7 @@ private fun ItemEditor(state: AppState, p: Project, item: Item) {
             Spacer(Modifier.width(6.dp))
             Text("適用")
         }
-        OutlinedButton(onClick = { state.deleteSelected() }) {
+        OutlinedButton(onClick = { state.deleteByMode() }) {
             Icon(Icons.Filled.Delete, null)
             Spacer(Modifier.width(6.dp))
             Text("削除")
@@ -242,25 +246,34 @@ fun ColorField(label: String, value: Rgba, onChange: (Rgba) -> Unit) {
 fun AiPanel(state: AppState, modifier: Modifier) {
     var input by remember { mutableStateOf("") }
     val list = rememberLazyListState()
-    LaunchedEffect(state.aiChat.size, state.aiThinking) { if (state.aiChat.isNotEmpty()) list.animateScrollBy(100_000f) }
+    val cards = state.aiPendingScript != null && state.aiHunks.isNotEmpty()
+    LaunchedEffect(cards, state.aiHunks) { if (cards) list.animateScrollToItem(state.aiChat.size) }
+    LaunchedEffect(state.aiChat.size, state.aiThinking) { if (state.aiChat.isNotEmpty() && !cards) list.animateScrollBy(100_000f) }
     Surface(modifier.padding(end = 12.dp, top = 12.dp, bottom = 12.dp), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text("AIと作る", style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.weight(1f))
-                IconButton(onClick = { state.aiChat.clear(); state.aiPendingScript = null }) { Icon(Icons.Filled.DeleteSweep, "会話をクリア") }
+                IconButton(onClick = { state.aiChat.clear(); state.clearPending() }) { Icon(Icons.Filled.DeleteSweep, "会話をクリア") }
             }
-            Text(
+            // while changes are being looked at they get the room
+            if (!cards) Text(
                 "AI が台本を YKScript（コード）で書き、アプリが検証・描画します",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+            if (!cards) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("ai_direct" to "まるごと演出", "ai_opening" to "冒頭を3案", "ai_ending" to "オチを3案", "ai_review" to "レビュー").forEach { (id, label) ->
+                    val c = editorCommands.first { it.id == id }
+                    AssistChip(onClick = { c.action(state) }, enabled = !state.aiThinking, label = { Text(label) }, leadingIcon = { Icon(c.icon, null, Modifier.size(18.dp)) })
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Surface(Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(10.dp)) {
-                if (state.aiChat.isEmpty()) {
+                if (state.aiChat.isEmpty() && !cards) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
@@ -275,18 +288,25 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                     }
                 }
                 itemsIndexed(state.aiChat) { _, m -> ChatBubble(m) }
+                if (cards) item { Column { ChangeCards(state) } }
                 if (state.aiThinking) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ContainedLoadingIndicator()
                             Spacer(Modifier.width(12.dp))
-                            Text("AI が台本を書いています…")
+                            Column(Modifier.weight(1f)) {
+                                val pr = state.aiProgress
+                                Text(pr?.phase?.ifBlank { null } ?: "AI が考えています…")
+                                if (pr != null && pr.chars > 0) Text("${pr.chars} 文字", style = MaterialTheme.typography.labelSmall)
+                                if (pr != null && pr.tail.isNotBlank()) Text(pr.tail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3)
+                            }
+                            TextButton(onClick = { state.cancelAi() }) { Text("中止") }
                         }
                     }
                 }
             }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
+            if (!cards) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
                 FilterChip(selected = state.aiPartial, onClick = { state.aiPartial = !state.aiPartial }, label = { Text("選択した行だけ直す") },
                     leadingIcon = { Icon(Icons.Filled.EditNote, null, Modifier.size(18.dp)) })
                 FilterChip(selected = state.aiStaged, onClick = { state.aiStaged = !state.aiStaged }, label = { Text("構成から作る(長尺)") },
@@ -294,7 +314,7 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                 FilterChip(selected = state.aiPolish, onClick = { state.aiPolish = !state.aiPolish }, label = { Text("推敲する") },
                     leadingIcon = { Icon(Icons.Filled.AutoFixHigh, null, Modifier.size(18.dp)) })
             }
-            if (state.aiPendingScript != null && state.aiPendingDiff.isNotEmpty()) {
+            if (!cards && state.aiPendingScript != null && state.aiPendingDiff.isNotEmpty()) {
                 val changed = state.aiPendingDiff.filter { it.firstOrNull() != "=" }
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(top = 6.dp)) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
@@ -314,11 +334,12 @@ fun AiPanel(state: AppState, modifier: Modifier) {
             state.aiPendingScript?.let {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("検証済みの台本があります", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                        Button(onClick = { state.applyAiScript() }, shapes = ButtonDefaults.shapes()) {
+                        Text(if (cards) "" else "検証済みの台本があります", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        TextButton(onClick = { state.clearPending() }) { Text("使わない") }
+                        Button(onClick = { state.applyPending() }, enabled = state.aiHunks.isEmpty() || state.aiAccepted.isNotEmpty(), shapes = ButtonDefaults.shapes()) {
                             Icon(Icons.Filled.PlayCircle, null)
                             Spacer(Modifier.width(6.dp))
-                            Text("プロジェクトに適用")
+                            Text(if (state.aiHunks.isNotEmpty() && state.aiAccepted.size < state.aiHunks.size) "選んだ変更を適用" else "適用")
                         }
                     }
                 }
@@ -336,7 +357,7 @@ fun AiPanel(state: AppState, modifier: Modifier) {
                     } else false
                 },
                 shape = RoundedCornerShape(24.dp),
-                minLines = 2,
+                minLines = if (cards) 1 else 2,
                 maxLines = 6,
                 trailingIcon = {
                     IconButton(onClick = { state.sendAi(input); input = "" }, enabled = input.isNotBlank() && !state.aiThinking) {

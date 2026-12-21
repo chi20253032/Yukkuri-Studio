@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const PROJECT_FORMAT_VERSION: u32 = 1;
+pub const PROJECT_FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
@@ -51,6 +51,16 @@ pub struct VideoSettings {
     /// Fixed video length (seconds). None = the video ends where the last element ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_lock: Option<f64>,
+    /// The speaking character steps forward (slightly larger), the others step back.
+    #[serde(default)]
+    pub speaker_focus: bool,
+    /// Characters slide in / out when shown or hidden.
+    #[serde(default = "yes")]
+    pub stage_motion: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for VideoSettings {
@@ -65,6 +75,8 @@ impl Default for VideoSettings {
             ducking: 0.6,
             subtitle: SubtitleStyle::default(),
             end_lock: None,
+            speaker_focus: false,
+            stage_motion: true,
         }
     }
 }
@@ -105,6 +117,8 @@ pub struct SubtitleStyle {
     pub font: Option<String>,
     /// Show the speaker's name tag above the subtitle.
     pub show_name: bool,
+    /// How the subtitle text moves while it is on screen.
+    pub anim: TextAnim,
 }
 
 impl Default for SubtitleStyle {
@@ -124,6 +138,7 @@ impl Default for SubtitleStyle {
             bottom: 0.03,
             font: None,
             show_name: true,
+            anim: TextAnim::None,
         }
     }
 }
@@ -164,11 +179,14 @@ pub struct VoiceSpec {
     pub pitch: u32,
     /// 0..200, 100 = normal.
     pub volume: u32,
+    /// 0..1: how strongly the expression of a line changes the voice.
+    #[serde(default)]
+    pub emotion: f32,
 }
 
 impl Default for VoiceSpec {
     fn default() -> Self {
-        VoiceSpec { engine: VoiceEngineKind::Bouyomi, voice: "f1".into(), speed: 100, pitch: 100, volume: 100 }
+        VoiceSpec { engine: VoiceEngineKind::Bouyomi, voice: "f1".into(), speed: 100, pitch: 100, volume: 100, emotion: 0.0 }
     }
 }
 
@@ -216,6 +234,57 @@ pub enum Hat {
     None,
 }
 
+/// Eye shape of the built-in character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Eyes {
+    #[default]
+    Round,
+    Big,
+    Sharp,
+    Sleepy,
+    Star,
+}
+
+/// Extra item worn by the built-in character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accessory {
+    #[default]
+    None,
+    Glasses,
+    Sunglasses,
+    Hairpin,
+    Headphones,
+    Scarf,
+}
+
+/// Per-character motion of telops and subtitles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAnim {
+    #[default]
+    None,
+    Typewriter,
+    Bounce,
+    Wave,
+    Glow,
+}
+
+/// Diagram parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    #[default]
+    Arrow,
+    Bubble,
+    Frame,
+    Circle,
+    Table,
+    BarChart,
+    Countdown,
+}
+
 macro_rules! names {
     ($t:ty { $($v:ident = $n:literal / $l:literal),* $(,)? }) => {
         impl $t {
@@ -227,6 +296,10 @@ macro_rules! names {
     };
 }
 names!(BodyType { Manju = "manju" / "ゆっくり（頭だけ）", Chibi = "chibi" / "ちびキャラ", Tall = "tall" / "2頭身" });
+names!(Eyes { Round = "round" / "ふつう", Big = "big" / "ぱっちり", Sharp = "sharp" / "つり目", Sleepy = "sleepy" / "眠そう", Star = "star" / "キラキラ" });
+names!(Accessory { None = "none" / "なし", Glasses = "glasses" / "メガネ", Sunglasses = "sunglasses" / "サングラス", Hairpin = "hairpin" / "ヘアピン", Headphones = "headphones" / "ヘッドホン", Scarf = "scarf" / "マフラー" });
+names!(TextAnim { None = "none" / "なし", Typewriter = "typewriter" / "1文字ずつ", Bounce = "bounce" / "弾む", Wave = "wave" / "波打つ", Glow = "glow" / "光る" });
+names!(ShapeKind { Arrow = "arrow" / "矢印", Bubble = "bubble" / "吹き出し", Frame = "frame" / "枠", Circle = "circle" / "丸", Table = "table" / "表", BarChart = "bar_chart" / "棒グラフ", Countdown = "countdown" / "カウントダウン" });
 names!(HairStyle { Bob = "bob" / "ボブ", Long = "long" / "ロング", Twintail = "twintail" / "ツインテール", Ponytail = "ponytail" / "ポニーテール", Short = "short" / "ショート" });
 names!(Hat { Ribbon = "ribbon" / "リボン", Witch = "witch" / "魔女帽子", CatEars = "cat_ears" / "ネコ耳", Headband = "headband" / "カチューシャ", None = "none" / "なし" });
 
@@ -244,6 +317,13 @@ pub enum Appearance {
         hairstyle: HairStyle,
         #[serde(default)]
         hat: Hat,
+        /// Clothes colour (None = accent colour).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clothes: Option<Rgba>,
+        #[serde(default)]
+        eyes: Eyes,
+        #[serde(default)]
+        accessory: Accessory,
     },
     /// User supplied images: `dir/base.png`, `dir/eyes_open.png`, `dir/eyes_closed.png`,
     /// `dir/mouth_{a,i,u,e,o,n}.png`, optional `dir/<expression>/...` overrides.
@@ -267,6 +347,9 @@ pub struct Character {
     pub outline: Rgba,
     /// Character scale relative to video height.
     pub scale: f32,
+    /// Mirror the portrait (face the other way).
+    #[serde(default)]
+    pub flip: bool,
 }
 
 impl Character {
@@ -275,11 +358,12 @@ impl Character {
             id: "reimu".into(),
             name: "霊夢".into(),
             voice: VoiceSpec { voice: "f1".into(), ..Default::default() },
-            appearance: Appearance::Builtin { hair: Rgba(70, 40, 30, 255), accent: Rgba(220, 30, 50, 255), skin: Rgba(255, 228, 205, 255), body: BodyType::Manju, hairstyle: HairStyle::Bob, hat: Hat::Ribbon },
+            appearance: Appearance::Builtin { hair: Rgba(70, 40, 30, 255), accent: Rgba(220, 30, 50, 255), skin: Rgba(255, 228, 205, 255), body: BodyType::Manju, hairstyle: HairStyle::Bob, hat: Hat::Ribbon, clothes: None, eyes: Eyes::Round, accessory: Accessory::None },
             side: Side::Right,
             color: Rgba(255, 255, 255, 255),
             outline: Rgba(200, 20, 40, 255),
             scale: 0.42,
+            flip: false,
         }
     }
 
@@ -288,11 +372,12 @@ impl Character {
             id: "marisa".into(),
             name: "魔理沙".into(),
             voice: VoiceSpec { voice: "f1".into(), pitch: 92, speed: 105, ..Default::default() },
-            appearance: Appearance::Builtin { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255), body: BodyType::Manju, hairstyle: HairStyle::Long, hat: Hat::Witch },
+            appearance: Appearance::Builtin { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255), body: BodyType::Manju, hairstyle: HairStyle::Long, hat: Hat::Witch, clothes: None, eyes: Eyes::Round, accessory: Accessory::None },
             side: Side::Left,
             color: Rgba(255, 220, 50, 255),
             outline: Rgba(60, 40, 0, 255),
             scale: 0.42,
+            flip: false,
         }
     }
 }
@@ -348,9 +433,19 @@ pub enum Anim {
     SlideRight,
     SlideUp,
     Shake,
+    Wipe,
+    Circle,
+    Zoom,
+    Mosaic,
+    Page,
 }
 
 impl Anim {
+    /// Transitions that blend from the previous picture (instead of a coloured cover).
+    pub fn is_blend(&self) -> bool {
+        matches!(self, Anim::Wipe | Anim::Circle | Anim::Zoom | Anim::Mosaic | Anim::Page)
+    }
+
     pub fn parse(s: &str) -> Option<Anim> {
         Some(match s {
             "none" => Anim::None,
@@ -360,6 +455,11 @@ impl Anim {
             "slide_right" => Anim::SlideRight,
             "slide_up" => Anim::SlideUp,
             "shake" => Anim::Shake,
+            "wipe" => Anim::Wipe,
+            "circle" => Anim::Circle,
+            "zoom" => Anim::Zoom,
+            "mosaic" => Anim::Mosaic,
+            "page" => Anim::Page,
             _ => return None,
         })
     }
@@ -372,6 +472,11 @@ impl Anim {
             Anim::SlideRight => "slide_right",
             Anim::SlideUp => "slide_up",
             Anim::Shake => "shake",
+            Anim::Wipe => "wipe",
+            Anim::Circle => "circle",
+            Anim::Zoom => "zoom",
+            Anim::Mosaic => "mosaic",
+            Anim::Page => "page",
         }
     }
 }
@@ -424,6 +529,95 @@ pub enum ItemKind {
     Visibility { character: String, visible: bool },
     /// Screen effect over the whole frame while active.
     Effect { effect: EffectKind, strength: f32 },
+    /// Diagram part. `w` / `h` are relative to the video height. `text` is the caption
+    /// (bubble / frame / circle); tables use "|" and new lines, charts "name=value" lines.
+    Shape { shape: ShapeKind, x: f32, y: f32, w: f32, h: f32, color: Rgba, fill: Rgba, text: String },
+}
+
+/// Colour removed from an image / video (green screen).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Chroma {
+    pub color: Rgba,
+    /// 0..1: how close a colour has to be.
+    pub tolerance: f32,
+}
+
+/// Fine tuning of one mora of the built-in voice.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MoraTune {
+    /// Pitch offset in semitones (-12..12).
+    pub pitch: f32,
+    /// Length multiplier (0.3..3).
+    pub len: f32,
+}
+
+/// Optional per-item extras (v3). Absent = default, so older projects load unchanged.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extra {
+    /// Items with the same group id move and are selected together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Label colour on the timeline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgba>,
+    /// Audio fades in seconds.
+    pub fade_in: f32,
+    pub fade_out: f32,
+    /// Volume multiplier reached at the end of the item (1 = constant).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_to: Option<f32>,
+    /// 0..1 amounts of the audio effects.
+    pub echo: f32,
+    pub phone: f32,
+    pub denoise: f32,
+    /// Start offset inside a sound file (SE), seconds.
+    pub trim: f64,
+    /// Stop the sound at the item's end instead of playing the file to its end.
+    pub limit: bool,
+    /// Cut edges: left, top, right, bottom (0..0.95 of the size).
+    pub crop: [f32; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chroma: Option<Chroma>,
+    pub text_anim: TextAnim,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tune: Vec<MoraTune>,
+}
+
+impl Extra {
+    pub fn is_default(&self) -> bool {
+        *self == Extra::default()
+    }
+    fn sanitize(&mut self) {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.fade_in = f(self.fade_in, 0.0, 60.0, 0.0);
+        self.fade_out = f(self.fade_out, 0.0, 60.0, 0.0);
+        self.volume_to = self.volume_to.map(|v| f(v, 0.0, 4.0, 1.0));
+        self.echo = f(self.echo, 0.0, 1.0, 0.0);
+        self.phone = f(self.phone, 0.0, 1.0, 0.0);
+        self.denoise = f(self.denoise, 0.0, 1.0, 0.0);
+        self.trim = if self.trim.is_finite() { self.trim.clamp(0.0, 24.0 * 3600.0) } else { 0.0 };
+        for c in self.crop.iter_mut() {
+            *c = f(*c, 0.0, 0.95, 0.0);
+        }
+        // something must stay visible
+        for (a, b) in [(0, 2), (1, 3)] {
+            if self.crop[a] + self.crop[b] > 0.95 {
+                self.crop[b] = 0.95 - self.crop[a];
+            }
+        }
+        if let Some(c) = &mut self.chroma {
+            c.tolerance = f(c.tolerance, 0.01, 1.0, 0.3);
+        }
+        self.tune.truncate(400);
+        for t in self.tune.iter_mut() {
+            t.pitch = f(t.pitch, -12.0, 12.0, 0.0);
+            t.len = f(t.len, 0.3, 3.0, 1.0);
+        }
+        if self.group.as_deref() == Some("") {
+            self.group = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -439,10 +633,16 @@ pub enum EffectKind {
     Warm,
     Cool,
     Vignette,
+    Glitch,
+    Rain,
+    Snow,
+    Confetti,
+    Sparkle,
+    OldFilm,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 10] = [
+    pub const ALL: [EffectKind; 16] = [
         EffectKind::Shake,
         EffectKind::Zoom,
         EffectKind::FocusLines,
@@ -453,6 +653,12 @@ impl EffectKind {
         EffectKind::Warm,
         EffectKind::Cool,
         EffectKind::Vignette,
+        EffectKind::Glitch,
+        EffectKind::Rain,
+        EffectKind::Snow,
+        EffectKind::Confetti,
+        EffectKind::Sparkle,
+        EffectKind::OldFilm,
     ];
     pub fn name(&self) -> &'static str {
         match self {
@@ -466,6 +672,12 @@ impl EffectKind {
             EffectKind::Warm => "warm",
             EffectKind::Cool => "cool",
             EffectKind::Vignette => "vignette",
+            EffectKind::Glitch => "glitch",
+            EffectKind::Rain => "rain",
+            EffectKind::Snow => "snow",
+            EffectKind::Confetti => "confetti",
+            EffectKind::Sparkle => "sparkle",
+            EffectKind::OldFilm => "old_film",
         }
     }
     pub fn parse(s: &str) -> Option<EffectKind> {
@@ -483,6 +695,12 @@ impl EffectKind {
             EffectKind::Warm => "暖色",
             EffectKind::Cool => "寒色",
             EffectKind::Vignette => "周辺減光",
+            EffectKind::Glitch => "グリッチ",
+            EffectKind::Rain => "雨",
+            EffectKind::Snow => "雪",
+            EffectKind::Confetti => "紙吹雪",
+            EffectKind::Sparkle => "キラキラ",
+            EffectKind::OldFilm => "古い映画",
         }
     }
 }
@@ -501,6 +719,8 @@ pub struct Item {
     /// Keyframe animation (times relative to the item start). Applies to images, videos and telops.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframe>,
+    #[serde(default, skip_serializing_if = "Extra::is_default")]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -628,7 +848,7 @@ pub fn sample_keyframes(kfs: &[Keyframe], lt: f64) -> Option<KfTransform> {
 
 impl Item {
     pub fn new(layer: u32, start: f64, duration: f64, kind: ItemKind) -> Item {
-        Item { id: Uuid::new_v4().to_string(), layer, start, duration, anim_in: Anim::None, anim_out: Anim::None, kind, keyframes: vec![] }
+        Item { id: Uuid::new_v4().to_string(), layer, start, duration, anim_in: Anim::None, anim_out: Anim::None, kind, keyframes: vec![], extra: Extra::default() }
     }
 
     /// Keyframed transform at absolute time `t` (None when the item has no keyframes).
@@ -639,7 +859,7 @@ impl Item {
     /// Base position / size of a visual item (x, y, size) — used for keyframe defaults and hit testing.
     pub fn base_xy(&self) -> Option<(f32, f32)> {
         match &self.kind {
-            ItemKind::Image { x, y, .. } | ItemKind::Video { x, y, .. } => Some((*x, *y)),
+            ItemKind::Image { x, y, .. } | ItemKind::Video { x, y, .. } | ItemKind::Shape { x, y, .. } => Some((*x, *y)),
             ItemKind::Telop { style, .. } => Some((style.x, style.y)),
             _ => None,
         }
@@ -681,8 +901,15 @@ impl Item {
                 style.y = f32fix(style.y, -1.0, 2.0, 0.18);
             }
             ItemKind::Effect { strength, .. } => *strength = f32fix(*strength, 0.0, 1.0, 0.5),
+            ItemKind::Shape { x, y, w, h, .. } => {
+                *x = f32fix(*x, -2.0, 3.0, 0.5);
+                *y = f32fix(*y, -2.0, 3.0, 0.5);
+                *w = f32fix(*w, 0.01, 4.0, 0.4);
+                *h = f32fix(*h, 0.01, 4.0, 0.3);
+            }
             _ => {}
         }
+        self.extra.sanitize();
         if self.base_xy().is_none() {
             self.keyframes.clear();
         }
@@ -721,6 +948,7 @@ pub mod layers {
     pub const SE: u32 = 6;
     pub const VIDEO: u32 = 7;
     pub const EFFECT: u32 = 8;
+    pub const SHAPE: u32 = 9;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -737,6 +965,37 @@ pub struct Project {
     /// Thumbnail design (YouTube style).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<ThumbSpec>,
+    /// Memo markers on the timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// Per-lane switches (only lanes that differ from the default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: String,
+    pub t: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "marker_color")]
+    pub color: Rgba,
+}
+
+fn marker_color() -> Rgba {
+    Rgba(255, 180, 0, 255)
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+    pub layer: u32,
+    pub name: String,
+    pub locked: bool,
+    pub hidden: bool,
+    pub muted: bool,
+    pub solo: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -801,7 +1060,33 @@ impl Project {
             items: vec![],
             ai_history: vec![],
             thumbnail: None,
+            markers: vec![],
+            tracks: vec![],
         }
+    }
+
+    pub fn track(&self, layer: u32) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.layer == layer)
+    }
+    pub fn locked(&self, layer: u32) -> bool {
+        self.track(layer).is_some_and(|t| t.locked)
+    }
+    pub fn hidden(&self, layer: u32) -> bool {
+        self.track(layer).is_some_and(|t| t.hidden)
+    }
+    /// Is this lane heard (mute / solo)?
+    pub fn audible(&self, layer: u32) -> bool {
+        let solo = self.tracks.iter().any(|t| t.solo);
+        match self.track(layer) {
+            Some(t) => !t.muted && (!solo || t.solo),
+            None => !solo,
+        }
+    }
+
+    /// Items plus every member of their groups.
+    pub fn with_groups(&self, ids: &[String]) -> Vec<String> {
+        let groups: Vec<&String> = self.items.iter().filter(|i| ids.contains(&i.id)).filter_map(|i| i.extra.group.as_ref()).collect();
+        self.items.iter().filter(|i| ids.contains(&i.id) || i.extra.group.as_ref().is_some_and(|g| groups.contains(&g))).map(|i| i.id.clone()).collect()
     }
 
     /// Is the character's portrait visible at time t (Side::Hidden or a Visibility item)?
@@ -880,6 +1165,10 @@ impl Project {
             }
         }
         let end = self.duration();
+        for m in self.markers.iter_mut() {
+            m.t = if m.t.is_finite() { m.t.clamp(0.0, end.max(0.0)) } else { 0.0 };
+        }
+        self.markers.sort_by(|a, b| a.t.total_cmp(&b.t));
         for it in self.items.iter_mut() {
             if matches!(it.kind, ItemKind::Bgm { .. } | ItemKind::Background { .. } | ItemKind::Visibility { .. }) && end > 0.0 && it.start >= end {
                 it.start = (end - 0.1).max(0.0);
@@ -897,6 +1186,7 @@ impl Project {
                 v.push(it.end());
             }
         }
+        v.extend(self.markers.iter().map(|m| m.t));
         v.sort_by(|a, b| a.total_cmp(b));
         v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         v

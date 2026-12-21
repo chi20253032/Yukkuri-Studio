@@ -148,7 +148,10 @@ object AndroidPlatform : PlatformApi {
         runCatching {
             val uri = FileProvider.getUriForFile(activity, "studio.yukkuri.files", f)
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = if (f.extension == "ykproj") "application/json" else "video/mp4"
+                type = when (f.extension.lowercase()) {
+                    "ykproj" -> "application/json"; "ykpack" -> "application/zip"; "gif" -> "image/gif"; "png" -> "image/png"; "wav" -> "audio/wav"
+                    else -> "video/mp4"
+                }
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

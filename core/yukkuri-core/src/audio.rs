@@ -166,6 +166,9 @@ pub fn write_wav(channels: &[&[f32]], rate: u32) -> Vec<u8> {
 
 /// Load any audio file. WAV is parsed natively; other formats are decoded via ffmpeg.
 pub fn load_audio_file(path: &str) -> Result<Clip, String> {
+    if path.starts_with(crate::sfx::PREFIX) {
+        return crate::sfx::load(path).ok_or_else(|| format!("内蔵の音が見つかりません: {path}"));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     if bytes.starts_with(b"RIFF") {
         return Clip::from_wav(&bytes);
@@ -256,7 +259,18 @@ pub fn mix_project(project: &Project, voices: &HashMap<String, Clip>, external: 
     let mut l = vec![0.0f32; n];
     let mut r = vec![0.0f32; n];
     let mut speech = vec![0.0f32; n];
-    let place = |l: &mut [f32], r: &mut [f32], p: &Placement, loop_to: Option<f64>| {
+    let place = |l: &mut [f32], r: &mut [f32], p: &Placement, loop_to: Option<f64>, it: &crate::model::Item| {
+        let ex = &it.extra;
+        let shaped = ex.fade_in > 0.0 || ex.fade_out > 0.0 || ex.volume_to.is_some();
+        let owned;
+        let p = if crate::audiofx::needed(ex) {
+            owned = crate::audiofx::process(p.clip, ex, if loop_to.is_some() { 0.0 } else { it.duration });
+            &Placement { start: p.start, clip: &owned, gain: p.gain, pan: p.pan }
+        } else {
+            p
+        };
+        // speech and SE play to their own end; the shape follows what is heard
+        let len_s = if loop_to.is_some() || ex.limit { it.duration } else { it.duration.min(p.clip.duration()) };
         let s0 = (p.start * MIX_RATE as f64) as usize;
         let pl = ((1.0 - p.pan) * 0.5).sqrt() * std::f32::consts::SQRT_2;
         let pr = ((1.0 + p.pan) * 0.5).sqrt() * std::f32::consts::SQRT_2;
@@ -273,14 +287,17 @@ pub fn mix_project(project: &Project, voices: &HashMap<String, Clip>, external: 
             if j >= l.len() {
                 break;
             }
-            let v = p.clip.samples[i % len] * p.gain;
+            let mut v = p.clip.samples[i % len] * p.gain;
+            if shaped {
+                v *= crate::audiofx::gain_at(ex, i as f64 / MIX_RATE as f64, len_s);
+            }
             l[j] += v * pl;
             r[j] += v * pr;
         }
     };
 
     // speech
-    for it in &project.items {
+    for it in project.items.iter().filter(|i| project.audible(i.layer)) {
         if let ItemKind::Line(line) = &it.kind {
             if let Some(clip) = voices.get(&it.id) {
                 let ch = project.character(&line.character);
@@ -290,7 +307,7 @@ pub fn mix_project(project: &Project, voices: &HashMap<String, Clip>, external: 
                     Some(crate::model::Side::Right) => 0.25,
                     _ => 0.0,
                 };
-                place(&mut l, &mut r, &Placement { start: it.start, clip, gain: vol, pan }, None);
+                place(&mut l, &mut r, &Placement { start: it.start, clip, gain: vol, pan }, None, it);
                 let s0 = (it.start * MIX_RATE as f64) as usize;
                 for i in 0..clip.samples.len() {
                     if let Some(s) = speech.get_mut(s0 + i) {
@@ -315,12 +332,15 @@ pub fn mix_project(project: &Project, voices: &HashMap<String, Clip>, external: 
     // bgm + se
     let mut bl = vec![0.0f32; n];
     let mut br = vec![0.0f32; n];
-    for it in &project.items {
+    for it in project.items.iter().filter(|i| project.audible(i.layer)) {
         match &it.kind {
             ItemKind::Bgm { path, volume } => {
                 if let Some(c) = external.get(path) {
-                    place(&mut bl, &mut br, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, Some(it.end()));
-                    // fade out last 1.5 s
+                    place(&mut bl, &mut br, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, Some(it.end()), it);
+                    // fade out last 1.5 s (unless the item has its own fade)
+                    if it.extra.fade_out > 0.0 {
+                        continue;
+                    }
                     let e = ((it.end() * MIX_RATE as f64) as usize).min(n);
                     let f = (1.5 * MIX_RATE as f64) as usize;
                     for i in e.saturating_sub(f)..e {
@@ -333,12 +353,12 @@ pub fn mix_project(project: &Project, voices: &HashMap<String, Clip>, external: 
             ItemKind::Video { volume, .. } => {
                 // keyed by item id (decoded, trimmed and time-stretched in video::clip_audio)
                 if let Some(c) = external.get(&it.id) {
-                    place(&mut l, &mut r, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, None);
+                    place(&mut l, &mut r, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, None, it);
                 }
             }
             ItemKind::Se { path, volume } => {
                 if let Some(c) = external.get(path) {
-                    place(&mut l, &mut r, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, None);
+                    place(&mut l, &mut r, &Placement { start: it.start, clip: c, gain: *volume, pan: 0.0 }, None, it);
                 }
             }
             _ => {}

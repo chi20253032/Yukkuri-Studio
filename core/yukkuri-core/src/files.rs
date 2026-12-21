@@ -73,7 +73,7 @@ pub fn for_each_path(p: &mut Project, mut f: impl FnMut(&mut String)) {
         f(font);
     }
     for c in p.characters.iter_mut() {
-        if let Appearance::Images { dir } = &mut c.appearance {
+        if let Appearance::Images { dir } | Appearance::Parts { dir } = &mut c.appearance {
             f(dir);
         }
     }
@@ -112,7 +112,7 @@ pub fn missing(p: &Project) -> Vec<String> {
     let mut q = p.clone();
     let mut v = vec![];
     for_each_path(&mut q, |s| {
-        if !s.is_empty() && !Path::new(s.as_str()).exists() && !v.contains(s) {
+        if !s.is_empty() && !s.starts_with(crate::sfx::PREFIX) && !Path::new(s.as_str()).exists() && !v.contains(s) {
             v.push(s.clone());
         }
     });

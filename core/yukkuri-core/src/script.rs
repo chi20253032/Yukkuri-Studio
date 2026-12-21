@@ -122,7 +122,7 @@ impl Args {
     }
     fn anim(&self, k: &str) -> Result<Anim, String> {
         match self.kv.get(k) {
-            Some(v) => Anim::parse(v).ok_or(format!("不明なアニメーション {v} (none/fade/pop/slide_left/slide_right/slide_up/shake)")),
+            Some(v) => Anim::parse(v).ok_or(format!("不明なアニメーション {v} (none/fade/pop/slide_left/slide_right/slide_up/shake/wipe/circle/zoom/mosaic/page)")),
             None => Ok(Anim::None),
         }
     }
@@ -201,7 +201,7 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         }
                     }
                     "character" => {
-                        a.check(&["id", "name", "engine", "voice", "speed", "pitch", "volume", "side", "color", "outline", "hair", "accent", "skin", "body", "hairstyle", "hat", "images", "parts", "scale"])?;
+                        a.check(&["id", "name", "engine", "voice", "speed", "pitch", "volume", "side", "color", "outline", "hair", "accent", "skin", "body", "hairstyle", "hat", "clothes", "eyes", "accessory", "flip", "emotion", "images", "parts", "scale"])?;
                         if !defined_chars {
                             p.characters.clear();
                             defined_chars = true;
@@ -248,11 +248,26 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                             c.outline = v;
                         }
                         c.scale = a.f("scale", c.scale as f64)?.clamp(0.05, 1.5) as f32;
+                        if a.kv.contains_key("emotion") {
+                            c.voice.emotion = a.f("emotion", 0.0)?.clamp(0.0, 1.0) as f32;
+                        }
+                        if let Some(v) = a.kv.get("flip") {
+                            c.flip = v == "true" || v == "on";
+                        }
                         if let Some(dir) = a.kv.get("parts") {
                             c.appearance = Appearance::Parts { dir: dir.clone() };
                         } else if let Some(dir) = a.kv.get("images") {
                             c.appearance = Appearance::Images { dir: dir.clone() };
-                        } else if let Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } = &mut c.appearance {
+                        } else if let Appearance::Builtin { hair, accent, skin, body, hairstyle, hat, clothes, eyes, accessory } = &mut c.appearance {
+                            if let Some(v) = a.color("clothes")? {
+                                *clothes = Some(v);
+                            }
+                            if let Some(v) = a.kv.get("eyes") {
+                                *eyes = Eyes::parse(v).ok_or_else(|| format!("eyes は {} のどれかです", Eyes::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
+                            }
+                            if let Some(v) = a.kv.get("accessory") {
+                                *accessory = Accessory::parse(v).ok_or_else(|| format!("accessory は {} のどれかです", Accessory::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
+                            }
                             if let Some(v) = a.kv.get("body") {
                                 *body = BodyType::parse(v).ok_or_else(|| format!("body は {} のどれかです", BodyType::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
                             }
@@ -316,7 +331,7 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                         p.items.push(Item::new(layers::SCENE, cursor, 2.2, ItemKind::Scene { title, transition: tr }));
                     }
                     "telop" => {
-                        a.check(&["duration", "anim", "out", "x", "y", "size", "color", "outline"])?;
+                        a.check(&["duration", "anim", "out", "x", "y", "size", "color", "outline", "motion"])?;
                         let text = a.pos.first().ok_or("@telop にはテキストが必要です")?.clone();
                         let mut st = TelopStyle::default();
                         st.x = a.f("x", st.x as f64)? as f32;
@@ -329,6 +344,39 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                             st.outline = c;
                         }
                         let mut it = Item::new(layers::TELOP, cursor, a.f("duration", 3.0)?, ItemKind::Telop { text, style: st });
+                        it.anim_in = if a.kv.contains_key("anim") { a.anim("anim")? } else { Anim::Pop };
+                        it.anim_out = if a.kv.contains_key("out") { a.anim("out")? } else { Anim::Fade };
+                        if let Some(v) = a.kv.get("motion") {
+                            it.extra.text_anim = TextAnim::parse(v).ok_or_else(|| format!("motion は {} のどれかです", TextAnim::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join(" / ")))?;
+                        }
+                        p.items.push(it);
+                    }
+                    "shape" => {
+                        a.check(&["duration", "anim", "out", "x", "y", "w", "h", "color", "fill"])?;
+                        let name = a.pos.first().ok_or("@shape には種類が必要です")?;
+                        let shape = ShapeKind::parse(name).ok_or_else(|| format!("不明な図形 {name} ({})", ShapeKind::ALL.iter().map(|b| b.name()).collect::<Vec<_>>().join("/")))?;
+                        let text = a.pos.get(1).cloned().unwrap_or_default();
+                        let (dw, dh) = match shape {
+                            ShapeKind::Arrow => (0.4, 0.14),
+                            ShapeKind::Table | ShapeKind::BarChart => (0.9, 0.5),
+                            ShapeKind::Countdown => (0.3, 0.3),
+                            _ => (0.6, 0.25),
+                        };
+                        let mut it = Item::new(
+                            layers::SHAPE,
+                            cursor,
+                            a.f("duration", 3.0)?,
+                            ItemKind::Shape {
+                                shape,
+                                x: a.f("x", 0.5)? as f32,
+                                y: a.f("y", 0.35)? as f32,
+                                w: a.f("w", dw)? as f32,
+                                h: a.f("h", dh)? as f32,
+                                color: a.color("color")?.unwrap_or(Rgba(220, 50, 70, 255)),
+                                fill: a.color("fill")?.unwrap_or(Rgba(255, 255, 255, 235)),
+                                text,
+                            },
+                        );
                         it.anim_in = if a.kv.contains_key("anim") { a.anim("anim")? } else { Anim::Pop };
                         it.anim_out = if a.kv.contains_key("out") { a.anim("out")? } else { Anim::Fade };
                         p.items.push(it);
@@ -389,7 +437,7 @@ pub fn parse(src: &str) -> Result<Project, Vec<ScriptError>> {
                     }
                     "key" => {
                         a.check(&["t", "x", "y", "scale", "rotation", "opacity", "ease"])?;
-                        let it = p.items.iter_mut().rev().find(|i| i.base_xy().is_some()).ok_or("@key の前に @image / @video / @telop が必要です")?;
+                        let it = p.items.iter_mut().rev().find(|i| i.base_xy().is_some()).ok_or("@key の前に @image / @video / @telop / @shape が必要です")?;
                         let (bx, by) = it.base_xy().unwrap();
                         let prev = it.keyframes.last().copied();
                         let ease = match a.kv.get("ease") {
@@ -519,7 +567,8 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
             c.id, q(&c.name), engine, q(&c.voice.voice), c.voice.speed, c.voice.pitch, c.voice.volume, side, c.color.hex(), c.outline.hex(), num(c.scale as f64)
         ));
         match &c.appearance {
-            Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } => s.push_str(&format!(
+            Appearance::Builtin { hair, accent, skin, body, hairstyle, hat, clothes, eyes, accessory } => {
+                s.push_str(&format!(
                 " hair={} accent={} skin={} body={} hairstyle={} hat={}",
                 hair.hex(),
                 accent.hex(),
@@ -527,9 +576,25 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
                 body.name(),
                 hairstyle.name(),
                 hat.name()
-            )),
+                ));
+                if let Some(c) = clothes {
+                    s.push_str(&format!(" clothes={}", c.hex()));
+                }
+                if *eyes != Eyes::Round {
+                    s.push_str(&format!(" eyes={}", eyes.name()));
+                }
+                if *accessory != Accessory::None {
+                    s.push_str(&format!(" accessory={}", accessory.name()));
+                }
+            }
             Appearance::Images { dir } => s.push_str(&format!(" images={}", q(dir))),
             Appearance::Parts { dir } => s.push_str(&format!(" parts={}", q(dir))),
+        }
+        if c.voice.emotion > 0.0 {
+            s.push_str(&format!(" emotion={}", num(c.voice.emotion as f64)));
+        }
+        if c.flip {
+            s.push_str(" flip=true");
         }
         s.push('\n');
     }
@@ -600,6 +665,9 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
                 if style.outline != ds.outline {
                     extra.push_str(&format!(" outline={}", style.outline.hex()));
                 }
+                if it.extra.text_anim != TextAnim::None {
+                    extra.push_str(&format!(" motion={}", it.extra.text_anim.name()));
+                }
                 s.push_str(&format!("@telop {} duration={}{}{}\n", q(text), num(it.duration), anims(it, Anim::Pop, Anim::Fade), extra));
             }
             ItemKind::Image { path, x, y, scale } => {
@@ -617,6 +685,10 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
                 "@video {} duration={} x={} y={} scale={} trim={} speed={} volume={}{}\n",
                 q(path), num(it.duration), num(*x as f64), num(*y as f64), num(*scale as f64), num(*trim), num(*speed as f64), num(*volume as f64), anims(it, Anim::Fade, Anim::Fade)
             )),
+            ItemKind::Shape { shape, x, y, w, h, color, fill, text } => s.push_str(&format!(
+                "@shape {} {} duration={} x={} y={} w={} h={} color={} fill={}{}\n",
+                shape.name(), q(text), num(it.duration), num(*x as f64), num(*y as f64), num(*w as f64), num(*h as f64), color.hex(), fill.hex(), anims(it, Anim::Pop, Anim::Fade)
+            )),
             ItemKind::Effect { effect, strength } => s.push_str(&format!("@effect {} duration={} strength={}\n", effect.name(), num(it.duration), num(*strength as f64))),
             ItemKind::Visibility { character, visible } => {
                 // skip markers whose character no longer exists (they would make the script invalid)
@@ -633,6 +705,44 @@ pub fn to_script_map(p: &Project) -> (String, HashMap<String, usize>) {
         }
     }
     (s, map)
+}
+
+/// Carry what YKScript cannot express (groups, colours, audio processing, crop, accent, lanes,
+/// markers) from the old project over to a freshly parsed one.
+pub fn keep_extras(old: &Project, new: &mut Project) {
+    new.markers = old.markers.clone();
+    new.tracks = old.tracks.clone();
+    new.settings.speaker_focus = old.settings.speaker_focus;
+    new.settings.stage_motion = old.settings.stage_motion;
+    // the same element = same kind and content; the n-th occurrence maps to the n-th
+    let key = |i: &Item| match &i.kind {
+        ItemKind::Line(l) => format!("l|{}|{}", l.character, l.text.replace('\n', " ").trim()),
+        ItemKind::Telop { text, .. } => format!("t|{text}"),
+        ItemKind::Image { path, .. } => format!("i|{path}"),
+        ItemKind::Video { path, trim, .. } => format!("v|{path}|{trim:.2}"),
+        ItemKind::Bgm { path, .. } => format!("b|{path}"),
+        ItemKind::Se { path, .. } => format!("s|{path}"),
+        ItemKind::Shape { shape, text, .. } => format!("p|{}|{text}", shape.name()),
+        ItemKind::Scene { title, .. } => format!("c|{title}"),
+        ItemKind::Effect { effect, .. } => format!("e|{}", effect.name()),
+        ItemKind::Background { .. } => "g".into(),
+        ItemKind::Visibility { character, visible } => format!("h|{character}|{visible}"),
+    };
+    let mut pool: HashMap<String, std::collections::VecDeque<&Item>> = HashMap::new();
+    for i in &old.items {
+        pool.entry(key(i)).or_default().push_back(i);
+    }
+    for i in new.items.iter_mut() {
+        let Some(o) = pool.get_mut(&key(i)).and_then(|q| q.pop_front()) else { continue };
+        let motion = i.extra.text_anim;
+        i.extra = o.extra.clone();
+        i.extra.text_anim = motion;
+        // lanes chosen by hand
+        i.layer = o.layer;
+        if matches!(i.kind, ItemKind::Se { .. }) {
+            i.duration = o.duration;
+        }
+    }
 }
 
 /// Re-time the project after real voice durations are known.
@@ -813,5 +923,21 @@ reimu: よろしくね
         // second scene stays between line 2 and line 3
         let s2 = p.chapters()[1].0;
         assert!(s2 >= ls[1].end() && s2 <= ls[2].start + 1e-6, "{s2}");
+    }
+
+    /// The AI learns the language from the documentation: its examples must work.
+    #[test]
+    fn examples_in_the_documentation_are_valid() {
+        let mut blocks = 0;
+        for (n, b) in SPEC.split("```").enumerate() {
+            let code = b.split_once('\n').map_or("", |x| x.1);
+            if n % 2 == 1 && code.contains('@') {
+                parse(code).unwrap_or_else(|e| panic!("{code}\n{}", e[0]));
+                blocks += 1;
+            }
+        }
+        assert!(blocks >= 3);
+        let p = parse("@shape table \"項目|A\\n速さ|速い\"\n@telop \"x\" motion=wave\n@effect snow\n@scene \"a\" transition=circle\n@se \"builtin:se/pon\"").unwrap();
+        assert!(p.items.iter().any(|i| matches!(&i.kind, ItemKind::Shape { text, .. } if text.lines().count() == 2)));
     }
 }

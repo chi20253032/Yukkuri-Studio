@@ -41,6 +41,15 @@ pub unsafe extern "C" fn yk_call(json_cmd: *const c_char) -> *mut c_char {
             // modal OS dialog: must not hold the engine lock
             return crate::dialog::pick(&cmd);
         }
+        // these must answer while something else holds the engine
+        match cmd["cmd"].as_str() {
+            Some("ai_progress") => return Ok(serde_json::to_value(crate::ai::progress()).unwrap()),
+            Some("ai_cancel") => {
+                crate::ai::cancel();
+                return Ok(json!({}));
+            }
+            _ => {}
+        }
         if cmd["cmd"] == "ai_chat" {
             // the network round-trip must not block preview rendering: release the lock meanwhile
             let (cfg, current, assets) = {
@@ -53,7 +62,9 @@ pub unsafe extern "C" fn yk_call(json_cmd: *const c_char) -> *mut c_char {
             if opt.assets.is_empty() {
                 opt.assets = assets;
             }
+            let job = crate::ai::Job::begin()?;
             let r = crate::ai::co_create_ex(&cfg, &history, &current, &msg, &opt, &crate::ai::call_claude);
+            drop(job);
             // keep the conversation with the project
             if let Ok(res) = &r {
                 let mut e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
@@ -63,7 +74,7 @@ pub unsafe extern "C" fn yk_call(json_cmd: *const c_char) -> *mut c_char {
             }
             return r.map(|r| serde_json::to_value(r).unwrap());
         }
-        if let Some(c @ ("ai_generate" | "ai_rewrite" | "ai_youtube" | "library_scan")) = cmd["cmd"].as_str() {
+        if let Some(c @ ("ai_generate" | "ai_rewrite" | "ai_youtube" | "library_scan" | "waveform" | "silence_find" | "ai_direct" | "ai_variants" | "ai_review")) = cmd["cmd"].as_str() {
             let job = {
                 let e = g.as_ref().unwrap().lock().unwrap_or_else(|p| p.into_inner());
                 e.ai_prepare(c, &cmd)?

@@ -38,7 +38,7 @@ fun V2Dialogs(state: AppState) {
     if (state.showAiRewrite) AiRewriteDialog(state) { state.showAiRewrite = false }
     if (state.showYoutube) YoutubeDialog(state) { state.showYoutube = false }
     if (state.showTemplates) TemplatesDialog(state) { state.showTemplates = false }
-    if (state.showShortcuts) ShortcutsDialog { state.showShortcuts = false }
+    if (state.showShortcuts) ShortcutsDialog(state) { state.showShortcuts = false }
 }
 
 // ---------------- asset library ----------------
@@ -362,38 +362,6 @@ fun TemplatesDialog(state: AppState, onClose: () -> Unit) {
                             }
                         },
                     )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("閉じる") } },
-    )
-}
-
-// ---------------- shortcuts ----------------
-@Composable
-fun ShortcutsDialog(onClose: () -> Unit) {
-    val rows = listOf(
-        "Space" to "再生 / 停止", "J / K / L" to "2秒戻る / 停止 / 再生", "← →" to "1フレーム移動（Shift で1秒）", "↑ ↓" to "前 / 次の区切りへ",
-        "Home / End" to "先頭 / 末尾", "S" to "再生位置で分割", "M" to "シーン（章）マーカーを追加", "N" to "スナップ オン/オフ",
-        "Delete" to "削除", "Shift+Delete" to "詰めて削除（リップル）", "Ctrl+C / X / V" to "コピー / 切り取り / 貼り付け", "Ctrl+D" to "複製",
-        "Ctrl+A" to "すべて選択", "Ctrl/Shift+クリック" to "複数選択（タッチは長押し）", "Alt+ドラッグ" to "スナップを一時的に無効", "Esc" to "選択解除",
-        "Ctrl+Z / Ctrl+Y" to "元に戻す / やり直す", "Ctrl+S" to "保存", "Ctrl+E" to "書き出し", "Ctrl+G" to "AI で動画を生成", "Ctrl+L" to "素材ライブラリ",
-        "+ / -" to "タイムライン拡大 / 縮小", "F1" to "この一覧",
-    )
-    AlertDialog(
-        onDismissRequest = onClose,
-        icon = { Icon(Icons.Filled.Keyboard, null) },
-        title = { Text("キーボードショートカット") },
-        text = {
-            Column(Modifier.widthIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                rows.forEach { (k, v) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                            Text(k, Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelLarge)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Text(v, style = MaterialTheme.typography.bodyMedium)
-                    }
                 }
             }
         },

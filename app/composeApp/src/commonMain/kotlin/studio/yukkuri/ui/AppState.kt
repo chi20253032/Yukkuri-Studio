@@ -2,6 +2,7 @@ package studio.yukkuri.ui
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,6 +62,43 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
     internal var queueJob: Job? = null
     internal var boxJob: Job? = null
     var focusEditor: () -> Unit = {}
+
+    // v3
+    var undoLabel by mutableStateOf<String?>(null)
+    var redoLabel by mutableStateOf<String?>(null)
+    var showExport by mutableStateOf(false)
+    var showScript by mutableStateOf(false)
+    var showReplace by mutableStateOf(false)
+    var showPalette by mutableStateOf(false)
+    var showHistory by mutableStateOf(false)
+    var showScriptView by mutableStateOf(false)
+    var showImport by mutableStateOf(false)
+    var showSounds by mutableStateOf(false)
+    var showMic by mutableStateOf(false)
+    var showBundle by mutableStateOf(false)
+    var showSaveTemplate by mutableStateOf(false)
+    /** Marker being edited (empty id = new). */
+    var editMarker by mutableStateOf<Marker?>(null)
+    /** Title and results of a check. */
+    var showFindings by mutableStateOf<Pair<String, List<Finding>>?>(null)
+    /** Video clip whose silence is being cut. */
+    var silenceFor by mutableStateOf<String?>(null)
+    /** AI request waiting for an optional wish: "direct" | "opening" | "ending". */
+    var aiAsk by mutableStateOf<String?>(null)
+    var aiProgress by mutableStateOf<AiProgress?>(null)
+    var aiHunks by mutableStateOf<List<Hunk>>(emptyList())
+    /** The big list of AI changes. */
+    var showChanges by mutableStateOf(false)
+    var aiAccepted by mutableStateOf<Set<Int>>(emptySet())
+    var aiVariants by mutableStateOf<Pair<String, List<AiVariant>>?>(null)
+    var projectTemplates by mutableStateOf<List<ProjectTemplate>>(emptyList())
+    /** (wanted, current) version after an update that did not arrive. */
+    var updateFailed by mutableStateOf<Pair<String, String>?>(null)
+    /** 0 = no guide, 1.. = step shown in the editor. */
+    var guideStep by mutableStateOf(0)
+    val waveforms = mutableStateMapOf<String, List<Float>>()
+    /** Preview size while playing (1 = full); lowered when the computer can't keep up. */
+    var playScale by mutableStateOf(1f)
     var time by mutableStateOf(0.0)
     var playing by mutableStateOf(false)
     var preview by mutableStateOf<ImageBitmap?>(null)
@@ -113,6 +151,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
             }
             checkBouyomi()
             loadAutosaves()
+            loadProjectTemplates()
+            checkUpdateResult()
             checkUpdate(silent = true)
         }
         scope.launch {
@@ -179,6 +219,8 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         projectPath = s["path"]?.jsonPrimitive?.let { if (it.isString) it.content else null }
         dirty = s["dirty"]?.jsonPrimitive?.booleanOrNull ?: dirty
         canUndo = s["can_undo"]?.jsonPrimitive?.booleanOrNull ?: canUndo
+        undoLabel = s["undo_label"]?.jsonPrimitive?.let { if (it.isString) it.content else null }
+        redoLabel = s["redo_label"]?.jsonPrimitive?.let { if (it.isString) it.content else null }
         canRedo = s["can_redo"]?.jsonPrimitive?.booleanOrNull ?: canRedo
         s["warnings"]?.jsonArray?.forEach { w -> toast(w.jsonPrimitive.content) }
         project?.let { p ->
@@ -201,13 +243,17 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         cmd("new_project", mapOf("template" to str(template), "name" to str(name)))
         time = 0.0
         aiChat.clear()
+        clearPending()
+        waveforms.clear()
         screen = Screen.Editor
     }
 
     fun openProject(path: String) = launch("読み込み中…") {
-        cmd("open", mapOf("path" to str(path)))
+        cmd(if (path.lowercase().endsWith(".ykpack")) "package_open" else "open", mapOf("path" to str(path)))
         time = 0.0
         aiChat.clear()
+        clearPending()
+        waveforms.clear()
         project?.aiHistory?.let { aiChat.addAll(it) }
         screen = Screen.Editor
         checkMissing()
@@ -308,8 +354,10 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
 
     fun previewWidth(): Int {
         val full = (project?.settings?.width ?: 1920).coerceIn(320, 3840)
-        // phones: full quality when paused, lighter while playing
-        return if (!platform.isDesktop && playing) full.coerceAtMost(1280) else full
+        if (!playing) return full
+        // full quality when paused, lighter while playing when it can't keep up (phones: at most HD)
+        val most = if (platform.isDesktop) full else full.coerceAtMost(1280)
+        return if (config.autoQuality) ((most * playScale).toInt() / 2 * 2).coerceAtLeast(320) else most
     }
 
     fun seek(t: Double) {
@@ -330,7 +378,10 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
             val startWall = platform.now()
             val startT = time
             val end = project?.duration ?: 0.0
+            var slow = 0
+            var fast = 0
             while (isActive && playing) {
+                val began = platform.now()
                 val pos = runCatching { core.call("playback") }.getOrNull()
                 val audioPlaying = pos?.get("playing")?.jsonPrimitive?.booleanOrNull == true
                 time = if (audioPlaying) pos!!["t"]!!.jsonPrimitive.doubleOrNull ?: time else startT + (platform.now() - startWall) / 1000.0
@@ -341,10 +392,16 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
                 val img = withContext(Dispatchers.Default) { core.render(t, w, h)?.let { platform.rgbaToImage(it, w, h) } }
                 if (img != null) preview = img
                 if (time >= end + 0.3) break
+                // several slow frames in a row: smaller picture; clearly fast again: larger
+                val took = platform.now() - began
+                if (took > 45) { slow++; fast = 0 } else { slow = 0; if (took < 12) fast++ else fast = 0 }
+                if (slow >= 6 && playScale > 0.3f) { playScale = (playScale * 0.75f).coerceAtLeast(0.3f); slow = 0 }
+                if (fast >= 120 && playScale < 1f) { playScale = (playScale / 0.75f).coerceAtMost(1f); fast = 0 }
                 delay(16)
             }
             playing = false
             runCatching { core.call("stop") }
+            requestFrame()
         }
     }
 
@@ -352,6 +409,7 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         playing = false
         playJob?.cancel()
         scope.launch { runCatching { core.call("stop") } }
+        requestFrame()
     }
 
     fun togglePlay() = if (playing) stop() else play()
@@ -376,6 +434,7 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
         val history = aiChat.toList()
         aiChat.add(ChatMessage("user", message))
         aiThinking = true
+        watchAi()
         scope.launch {
             try {
                 // partial edit: the selected timeline item → its line in the script
@@ -394,8 +453,7 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
                     if (lines.isNotEmpty()) append("\n（${lines.joinToString()} 行目だけを修正）")
                 }
                 aiChat.add(ChatMessage("assistant", text))
-                aiPendingScript = res.script
-                aiPendingDiff = res.diff
+                setPending(res)
             } catch (e: Exception) {
                 aiChat.add(ChatMessage("assistant", "⚠ ${e.message}"))
             } finally {
@@ -440,15 +498,4 @@ class AppState(val platform: PlatformApi, private val scope: CoroutineScope) {
     }
 
     fun addVideoToTimeline(path: String) = run("add_video", mapOf("path" to str(path), "start" to num(time)), "動画を追加中…")
-
-    fun applyAiScript() {
-        val s = aiPendingScript ?: return
-        launch("AIの台本を適用中…") {
-            cmd("script_apply", mapOf("script" to str(s)))
-            aiPendingScript = null
-            aiPendingDiff = emptyList()
-            time = 0.0
-            toast("AIの台本を適用しました（元に戻す: Ctrl+Z）")
-        }
-    }
 }

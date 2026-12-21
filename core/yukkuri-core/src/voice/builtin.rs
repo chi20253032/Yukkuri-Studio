@@ -70,17 +70,22 @@ fn formants(v: char) -> [(f32, f32); 5] {
 struct Reso {
     y1: f32,
     y2: f32,
+    a: f32,
+    b: f32,
+    c: f32,
 }
 
 impl Reso {
-    #[inline]
-    fn run(&mut self, x: f32, f: f32, bw: f32) -> f32 {
+    fn tune(&mut self, f: f32, bw: f32) {
         let f = f.min(RATE as f32 * 0.45);
         let r = (-PI * bw / RATE as f32).exp();
-        let c = -r * r;
-        let b = 2.0 * r * (2.0 * PI * f / RATE as f32).cos();
-        let a = 1.0 - b - c;
-        let y = a * x + b * self.y1 + c * self.y2;
+        self.c = -r * r;
+        self.b = 2.0 * r * (2.0 * PI * f / RATE as f32).cos();
+        self.a = 1.0 - self.b - self.c;
+    }
+    #[inline]
+    fn run(&mut self, x: f32) -> f32 {
+        let y = self.a * x + self.b * self.y1 + self.c * self.y2;
         self.y2 = self.y1;
         self.y1 = y;
         y
@@ -151,18 +156,53 @@ fn pitch_contour(ms: &[Mora]) -> Vec<f32> {
     out
 }
 
-fn segments(ms: &[Mora], speed: u32) -> Vec<Seg> {
+/// Accent contour with the expression and the user's edits applied.
+fn shaped_contour(ms: &[Mora], req: &SynthRequest) -> Vec<f32> {
+    use crate::model::Expression as E;
+    let mut pc = pitch_contour(ms);
+    let e = req.emotion;
+    // expressions widen or flatten the accent
+    let range = match req.expression { E::Normal => 1.0, E::Happy => 1.5, E::Surprised => 1.8, E::Angry => 1.3, E::Sad => 0.45, E::Smug => 0.8 };
+    let k = 1.0 + (range - 1.0) * e;
+    let n = pc.len();
+    for (i, v) in pc.iter_mut().enumerate() {
+        *v = (1.0 + (*v - 1.0) * k).clamp(0.5, 1.8);
+        if req.expression == E::Surprised && i + 3 >= n {
+            *v *= 1.0 + 0.10 * e;
+        }
+        if let Some(t) = req.tune.get(i) {
+            *v *= 2f32.powf(t.pitch / 12.0);
+        }
+    }
+    pc
+}
+
+/// Default pitch per mora in semitones relative to the voice (for the accent editor).
+pub fn accent_preview(ms: &[Mora]) -> Vec<f32> {
+    pitch_contour(ms).into_iter().map(|v| 12.0 * v.log2()).collect()
+}
+
+fn segments(ms: &[Mora], req: &SynthRequest) -> Vec<Seg> {
+    let speed = req.speed;
     let unit = 0.115 * 100.0 / speed.max(10) as f32;
-    let samples = |s: f32| ((s * unit * RATE as f32) as usize).max(1);
-    let pc = pitch_contour(ms);
+    let len_of = std::cell::Cell::new(1.0f32);
+    let samples = |s: f32| ((s * unit * len_of.get() * RATE as f32) as usize).max(1);
+    let pc = shaped_contour(ms, req);
     let mut out: Vec<Seg> = vec![];
     let mut prev_vowel = 'a';
     for (i, m) in ms.iter().enumerate() {
         let f0 = pc[i];
+        len_of.set(req.tune.get(i).map_or(1.0, |t| t.len));
         match m.vowel {
             '_' => {
                 let long = !(m.kana == "、" || m.kana == ",");
-                out.push(Seg { len: samples(if long { 2.2 } else { 1.3 }), kind: Kind::Silence, vowel: prev_vowel, gain: 0.0, f0 });
+                let total = samples(if long { 2.2 } else { 1.3 });
+                // a quiet breath before the next sentence (human-like voices only)
+                let inhale = if req.breathes() && long && ms[i + 1..].iter().any(|m| m.vowel != '_') { (total as f32 * 0.45) as usize } else { 0 };
+                out.push(Seg { len: total - inhale, kind: Kind::Silence, vowel: prev_vowel, gain: 0.0, f0 });
+                if inhale > 0 {
+                    out.push(Seg { len: inhale, kind: Kind::Fric { freq: 1500.0, voiced: false }, vowel: 'e', gain: 0.035, f0 });
+                }
             }
             'Q' => out.push(Seg { len: samples(0.85), kind: Kind::Closure { voiced: false }, vowel: prev_vowel, gain: 0.0, f0 }),
             '-' => out.push(Seg { len: samples(0.95), kind: Kind::Voiced, vowel: prev_vowel, gain: 0.95, f0 }),
@@ -200,7 +240,14 @@ fn segments(ms: &[Mora], speed: u32) -> Vec<Seg> {
                 if devoice {
                     out.push(Seg { len: samples(0.35), kind: Kind::Fric { freq: 2500.0, voiced: false }, vowel: vv, gain: 0.12, f0 });
                 } else {
-                    out.push(Seg { len: samples(vowel_len), kind: Kind::Voiced, vowel: vv, gain: g, f0 });
+                    let len = samples(vowel_len);
+                    // the last vowel before a pause trails off instead of stopping dead
+                    if ms.get(i + 1).is_none_or(|n| n.vowel == '_') {
+                        out.push(Seg { len: len * 6 / 10, kind: Kind::Voiced, vowel: vv, gain: g, f0 });
+                        out.push(Seg { len: (len - len * 6 / 10).max(1), kind: Kind::Voiced, vowel: vv, gain: g * 0.35, f0: f0 * 0.98 });
+                    } else {
+                        out.push(Seg { len, kind: Kind::Voiced, vowel: vv, gain: g, f0 });
+                    }
                 }
                 prev_vowel = vv;
             }
@@ -250,12 +297,19 @@ fn render(segs: &[Seg], p: VoicePreset, pitch: u32) -> Vec<f32> {
             Kind::Fric { freq, .. } => (1.0, freq),
             _ => (0.0, 1000.0),
         };
+        nres.tune(noise_f, noise_f * 0.6);
         for i in 0..s.len {
             // coarticulation: formants glide, gains ramp (no clicks)
             let fk = 0.0035;
             for j in 0..5 {
                 cur_f[j] += (target[j].0 * p.formant_scale - cur_f[j]) * fk;
                 cur_bw[j] += (target[j].1 - cur_bw[j]) * fk;
+            }
+            // the formants glide slowly: new coefficients every 8 samples are inaudible and much faster
+            if n % 8 == 0 {
+                for j in 0..5 {
+                    res[j].tune(cur_f[j], cur_bw[j]);
+                }
             }
             let gk = if matches!(s.kind, Kind::Burst { .. }) { 0.03 } else { 0.006 };
             cur_g += (s.gain - cur_g) * gk;
@@ -286,7 +340,7 @@ fn render(segs: &[Seg], p: VoicePreset, pitch: u32) -> Vec<f32> {
             let mut y = 0.0;
             let amps = [1.0, 0.7, 0.45, 0.25, 0.15];
             for j in 0..5 {
-                y += res[j].run(src, cur_f[j], cur_bw[j]) * amps[j];
+                y += res[j].run(src) * amps[j];
             }
             // frication / burst: band-limited noise
             if noise_amt > 0.0 {
@@ -297,7 +351,7 @@ fn render(segs: &[Seg], p: VoicePreset, pitch: u32) -> Vec<f32> {
                         (x * 6.0).min(1.0) * ((1.0 - x) * 4.0).min(1.0)
                     }
                 };
-                let nz = nres.run(rng.next(), noise_f, noise_f * 0.6);
+                let nz = nres.run(rng.next());
                 y += nz * env * noise_amt * 2.2;
             }
             if p.robot {
@@ -344,14 +398,27 @@ fn finish(mut v: Vec<f32>, peak: f32) -> Vec<f32> {
     v
 }
 
+impl SynthRequest {
+    fn breathes(&self) -> bool {
+        matches!(preset(&self.voice).id, "female" | "male" | "child")
+    }
+}
+
 impl Engine for Builtin {
     fn synth(&self, req: &SynthRequest) -> Result<Clip, String> {
         let ms = moras(&req.reading);
         if ms.is_empty() {
             return Ok(Clip::silence(RATE, 0.2));
         }
-        let p = preset(&req.voice);
-        let segs = segments(&ms, req.speed);
+        let mut p = preset(&req.voice);
+        if !p.robot {
+            use crate::model::Expression as E;
+            let (buzz, breath, vib) = match req.expression { E::Normal => (0.0, 0.0, 0.0), E::Happy => (0.05, 0.0, 0.004), E::Angry => (0.3, 0.0, 0.0), E::Sad => (-0.2, 0.07, 0.008), E::Surprised => (0.1, 0.03, 0.0), E::Smug => (-0.05, 0.03, 0.0) };
+            p.buzz = (p.buzz + buzz * req.emotion).clamp(0.0, 1.0);
+            p.breath += breath * req.emotion;
+            p.vibrato += vib * req.emotion;
+        }
+        let segs = segments(&ms, req);
         let raw = render(&segs, p, req.pitch);
         let out = finish(raw, 0.7 * (req.volume as f32 / 100.0).clamp(0.0, 1.4));
         Ok(Clip { rate: RATE, samples: out })
@@ -363,7 +430,7 @@ mod tests {
     use super::*;
 
     fn req(reading: &str, voice: &str) -> SynthRequest {
-        SynthRequest { text: String::new(), reading: reading.into(), voice: voice.into(), speed: 100, pitch: 100, volume: 100 }
+        SynthRequest { text: String::new(), reading: reading.into(), voice: voice.into(), speed: 100, pitch: 100, volume: 100, expression: Default::default(), emotion: 0.0, tune: vec![] }
     }
 
     #[test]
@@ -416,6 +483,26 @@ mod tests {
         let pc = pitch_contour(&ms);
         let last = (0..ms.len()).rev().find(|&i| ms[i].vowel != '_').unwrap();
         assert!(pc[last] < 1.0);
+    }
+
+    #[test]
+    fn emotion_and_tune_change_the_voice() {
+        use crate::model::{Expression, MoraTune};
+        let base = req("こんにちは。げんきです。", "female");
+        let plain = Builtin.synth(&base).unwrap();
+        for e in [Expression::Happy, Expression::Sad, Expression::Angry, Expression::Surprised, Expression::Smug] {
+            let v = Builtin.synth(&SynthRequest { expression: e, emotion: 1.0, ..base.clone() }).unwrap();
+            assert_ne!(v.samples, plain.samples, "{e:?}");
+            assert!(v.samples.iter().all(|s| s.is_finite() && s.abs() <= 0.701));
+        }
+        // strength 0 = unchanged
+        assert_eq!(Builtin.synth(&SynthRequest { expression: Expression::Angry, ..base.clone() }).unwrap().samples, plain.samples);
+        let n = moras(&base.reading).len();
+        let long = Builtin.synth(&SynthRequest { tune: vec![MoraTune { pitch: 0.0, len: 2.0 }; n], ..base.clone() }).unwrap();
+        assert!(long.duration() > plain.duration() * 1.7);
+        let ms = moras("あいう");
+        let up = shaped_contour(&ms, &SynthRequest { tune: vec![MoraTune { pitch: 12.0, len: 1.0 }], ..req("あいう", "") });
+        assert!((up[0] / pitch_contour(&ms)[0] - 2.0).abs() < 1e-3);
     }
 
     #[test]

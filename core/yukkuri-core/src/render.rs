@@ -95,7 +95,7 @@ pub fn wrap_text(text: &str, max: usize) -> Vec<String> {
     lines
 }
 
-fn rounded_rect(pb: &mut PathBuilder, r: Rect, rad: f32) {
+pub(crate) fn rounded_rect(pb: &mut PathBuilder, r: Rect, rad: f32) {
     let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0);
     let (x0, y0, x1, y1) = (r.left(), r.top(), r.right(), r.bottom());
     pb.move_to(x0 + rad, y0);
@@ -114,14 +114,14 @@ fn color(c: Rgba, alpha: f32) -> Color {
     Color::from_rgba8(c.0, c.1, c.2, ((c.3 as f32) * alpha.clamp(0.0, 1.0)) as u8)
 }
 
-fn paint(c: Rgba, alpha: f32) -> Paint<'static> {
+pub(crate) fn paint(c: Rgba, alpha: f32) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color(color(c, alpha));
     p.anti_alias = true;
     p
 }
 
-fn ease_out_back(x: f32) -> f32 {
+pub(crate) fn ease_out_back(x: f32) -> f32 {
     let c1 = 1.70158;
     let c3 = c1 + 1.0;
     1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
@@ -135,7 +135,11 @@ fn anim_state(it: &Item, t: f64) -> (f32, f32, f32, f32) {
         let q = p.clamp(0.0, 1.0);
         match anim {
             Anim::None => {}
-            Anim::Fade => *a *= q,
+            Anim::Fade | Anim::Wipe | Anim::Circle | Anim::Mosaic | Anim::Page => *a *= q,
+            Anim::Zoom => {
+                *s *= 0.4 + 0.6 * (1.0 - (1.0 - q).powi(3));
+                *a *= q;
+            }
             Anim::Pop => {
                 *s *= ease_out_back(q).max(0.0);
                 *a *= (q * 3.0).min(1.0);
@@ -177,6 +181,50 @@ fn hash(a: &str, b: u64) -> u64 {
     h
 }
 
+/// Where a character stands: forward / back, sliding in or out.
+struct Stage {
+    alpha: f32,
+    scale: f32,
+    /// horizontal offset in character sizes
+    dx: f32,
+}
+
+impl Stage {
+    fn is_plain(&self) -> bool {
+        self.alpha >= 0.999 && (self.scale - 1.0).abs() < 1e-3 && self.dx.abs() < 1e-3
+    }
+}
+
+fn stage_state(p: &Project, ch: &Character, t: f64) -> Stage {
+    let mut st = Stage { alpha: 1.0, scale: 1.0, dx: 0.0 };
+    let visible = p.character_visible(&ch.id, t);
+    let last = p.items.iter().filter(|i| i.start <= t && matches!(&i.kind, ItemKind::Visibility { character, .. } if *character == ch.id)).max_by(|a, b| a.start.total_cmp(&b.start));
+    let since = last.map_or(f64::INFINITY, |i| t - i.start) as f32;
+    let changed = last.is_some_and(|i| i.start > 0.0 && p.character_visible(&ch.id, i.start - 1e-4) != visible);
+    if p.settings.stage_motion && changed && since < 0.45 {
+        let q = since / 0.45;
+        let shown = if visible { 1.0 - (1.0 - q).powi(3) } else { 1.0 - q.powi(2) };
+        st.alpha = shown.min(1.0);
+        st.dx = (1.0 - shown) * match ch.side { Side::Left => -0.8, Side::Right => 0.8, _ => 0.0 };
+    } else if !visible {
+        st.alpha = 0.0;
+        return st;
+    }
+    if p.settings.speaker_focus {
+        // eased presence of this character's / the others' speech around t
+        let near = |own: bool| {
+            p.items.iter().filter(|i| i.as_line().is_some_and(|l| (l.character == ch.id) == own)).map(|i| {
+                let a = ((t - i.start) / 0.2).clamp(0.0, 1.0);
+                let b = ((i.end() + 0.3 - t) / 0.3).clamp(0.0, 1.0);
+                a.min(b) as f32
+            }).fold(0.0, f32::max)
+        };
+        let (own, other) = (near(true), near(false));
+        st.scale = 1.0 + 0.07 * own - 0.06 * other * (1.0 - own);
+    }
+    st
+}
+
 /// Is the character blinking at time t? Natural, deterministic, irregular blinks.
 pub fn blinking(id: &str, t: f64) -> bool {
     let period = 3.2;
@@ -202,17 +250,20 @@ pub struct Renderer {
     sprites: Mutex<HashMap<u64, Arc<Pixmap>>>,
     backgrounds: Mutex<Option<(String, u32, u32, Arc<Pixmap>)>>,
     parts: Mutex<HashMap<String, Arc<crate::parts::PartsSet>>>,
+    cut: Mutex<HashMap<String, Arc<Pixmap>>>,
 }
 
 /// Rendering switches (vertical shorts draw subtitles themselves).
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOpts {
     pub subtitles: bool,
+    /// Rendering the "previous picture" of a scene blend (no blend inside a blend).
+    pub nested: bool,
 }
 
 impl Default for RenderOpts {
     fn default() -> Self {
-        RenderOpts { subtitles: true }
+        RenderOpts { subtitles: true, nested: false }
     }
 }
 
@@ -247,7 +298,7 @@ pub fn placement(it: &Item, t: f64, wf: f32, hf: f32) -> Option<Placement> {
     Some(Placement { cx: x * wf + dx * hf, cy: y * hf + dy * hf, scale: s * ks, rotation: rot, alpha: a * op })
 }
 
-fn placed(iw: f32, ih: f32, pw: f32, phh: f32, pl: &Placement) -> Transform {
+pub(crate) fn placed(iw: f32, ih: f32, pw: f32, phh: f32, pl: &Placement) -> Transform {
     // source pw×phh pixels → iw×ih, centred at (cx, cy), rotated about the centre
     Transform::from_row(iw / pw, 0.0, 0.0, ih / phh, -iw / 2.0, -ih / 2.0).post_rotate(pl.rotation).post_translate(pl.cx, pl.cy)
 }
@@ -320,7 +371,30 @@ impl Renderer {
             sprites: Mutex::new(HashMap::new()),
             backgrounds: Mutex::new(None),
             parts: Mutex::new(HashMap::new()),
+            cut: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Image with crop / colour key applied (cached).
+    fn cut_image(&self, path: &str, ex: &Extra) -> Option<Arc<Pixmap>> {
+        if ex.chroma.is_none() && ex.crop == [0.0; 4] {
+            return self.image(path);
+        }
+        let key = format!("{path}|{:?}|{:?}", ex.chroma, ex.crop);
+        if let Some(p) = self.cut.lock().unwrap().get(&key) {
+            return Some(p.clone());
+        }
+        let mut pm = (*self.image(path)?).clone();
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        crate::shapes::cut_out(pm.data_mut(), w, h, ex);
+        let pm = Arc::new(pm);
+        let mut m = self.cut.lock().unwrap();
+        // dragging a slider creates many versions: keep only a few
+        if m.len() >= 12 {
+            m.clear();
+        }
+        m.insert(key, pm.clone());
+        Some(pm)
     }
 
     pub fn image(&self, path: &str) -> Option<Arc<Pixmap>> {
@@ -398,6 +472,7 @@ impl Renderer {
                 let w = lines.iter().map(|l| self.text_width(None, l, size)).fold(0.0, f32::max);
                 Some((w.max(size) + size * 0.2, size * 1.25 * lines.len().max(1) as f32))
             }
+            ItemKind::Shape { w, h, .. } => Some((w * hf, h * hf)),
             _ => None,
         }
     }
@@ -405,9 +480,9 @@ impl Renderer {
     /// Boxes of the visual items visible at t (topmost last), for hit-testing in the preview.
     pub fn item_boxes(&self, project: &Project, t: f64, w: u32, h: u32) -> Vec<ItemBox> {
         let (wf, hf) = (w as f32, h as f32);
-        let mut v: Vec<&Item> = project.items.iter().filter(|i| i.active(t) && i.base_xy().is_some()).collect();
-        // telops are drawn above images and videos
-        v.sort_by_key(|i| (matches!(i.kind, ItemKind::Telop { .. }), i.layer));
+        let mut v: Vec<&Item> = project.items.iter().filter(|i| i.active(t) && i.base_xy().is_some() && !project.hidden(i.layer) && !project.locked(i.layer)).collect();
+        // shapes are drawn above images and videos, telops above everything
+        v.sort_by_key(|i| (match i.kind { ItemKind::Telop { .. } => 2, ItemKind::Shape { .. } => 1, _ => 0 }, i.layer));
         v.into_iter()
             .filter_map(|it| {
                 let pl = placement(it, t, wf, hf)?;
@@ -415,6 +490,7 @@ impl Renderer {
                 let kind = match it.kind {
                     ItemKind::Image { .. } => "image",
                     ItemKind::Video { .. } => "video",
+                    ItemKind::Shape { .. } => "shape",
                     _ => "telop",
                 };
                 Some(ItemBox { id: it.id.clone(), kind: kind.into(), cx: pl.cx, cy: pl.cy, w: nw * pl.scale, h: nh * pl.scale, rotation: pl.rotation })
@@ -432,14 +508,15 @@ impl Renderer {
         let bg = p
             .items
             .iter()
-            .filter(|i| i.active(t))
+            .filter(|i| i.active(t) && !p.hidden(i.layer))
             .filter_map(|i| if let ItemKind::Background { background: b } = &i.kind { Some(b.clone()) } else { None })
             .last()
             .unwrap_or_else(|| p.settings.background.clone());
         self.draw_background_cached(&mut pm, &bg);
 
         // images (in layer order)
-        let mut active: Vec<&Item> = p.items.iter().filter(|i| i.active(t)).collect();
+        // (a hidden dialogue lane only hides its subtitles: the character keeps talking)
+        let mut active: Vec<&Item> = p.items.iter().filter(|i| i.active(t) && (i.as_line().is_some() || !p.hidden(i.layer))).collect();
         active.sort_by_key(|i| i.layer);
         for it in &active {
             if let ItemKind::Video { path, scale, trim, speed, .. } = &it.kind {
@@ -456,6 +533,7 @@ impl Renderer {
                     Some(fr) => {
                         if let Some(mut vp) = Pixmap::new(fr.w, fr.h) {
                             vp.data_mut().copy_from_slice(&fr.rgba);
+                            crate::shapes::cut_out(vp.data_mut(), fr.w as usize, fr.h as usize, &it.extra);
                             let tr = placed(iw, ih, fr.w as f32, fr.h as f32, &pl);
                             let pp = PixmapPaint { opacity: a, quality: FilterQuality::Bilinear, ..Default::default() };
                             pm.draw_pixmap(0, 0, vp.as_ref(), &pp, tr, None);
@@ -471,7 +549,7 @@ impl Renderer {
                 }
             }
             if let ItemKind::Image { path, scale, .. } = &it.kind {
-                if let (Some(img), Some(pl)) = (self.image(path), placement(it, t, wf, hf)) {
+                if let (Some(img), Some(pl)) = (self.cut_image(path, &it.extra), placement(it, t, wf, hf)) {
                     let ih = scale * pl.scale * hf;
                     let iw = ih * img.width() as f32 / img.height() as f32;
                     let tr = placed(iw, ih, img.width() as f32, img.height() as f32, &pl);
@@ -484,7 +562,8 @@ impl Renderer {
         // characters
         let speaking = active.iter().find(|i| i.as_line().is_some()).copied();
         for ch in &p.characters {
-            if !p.character_visible(&ch.id, t) {
+            let stage = stage_state(p, ch, t);
+            if stage.alpha <= 0.0 {
                 continue;
             }
             // current expression = last line of this character that has started
@@ -501,7 +580,23 @@ impl Renderer {
                 _ => ('n', 0.0),
             };
             let is_speaking = speaking.is_some_and(|it| it.as_line().is_some_and(|l| l.character == ch.id));
-            self.draw_character(&mut pm, ch, expr, mouth, open, blinking(&ch.id, t), is_speaking, t);
+            let blink = blinking(&ch.id, t);
+            if stage.is_plain() && !ch.flip {
+                self.draw_character(&mut pm, ch, expr, mouth, open, blink, is_speaking, t);
+            } else if let Some(mut layer) = Pixmap::new(w.max(2), h.max(2)) {
+                self.draw_character(&mut layer, ch, expr, mouth, open, blink, is_speaking, t);
+                let (cx, bottom, size) = self.char_anchor(&layer, ch);
+                let sx = if ch.flip { -stage.scale } else { stage.scale };
+                let tr = Transform::from_row(sx, 0.0, 0.0, stage.scale, cx - cx * sx + stage.dx * size, bottom - bottom * stage.scale);
+                pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { opacity: stage.alpha, quality: FilterQuality::Bilinear, ..Default::default() }, tr, None);
+            }
+        }
+
+        // diagram parts
+        for it in active.iter().filter(|i| matches!(i.kind, ItemKind::Shape { .. })) {
+            if let Some(pl) = placement(it, t, wf, hf) {
+                self.draw_shape(&mut pm, it, &pl, t);
+            }
         }
 
         // telops
@@ -513,11 +608,12 @@ impl Renderer {
                     continue;
                 }
                 let lines = wrap_text(&kana::display_text(text), 20);
+                let (anim, since) = (it.extra.text_anim, (t - it.start) as f32);
                 if pl.rotation.abs() < 0.05 {
-                    self.draw_text_block(&mut pm, &lines, (pl.cx, pl.cy), size, &|_| style.color, style.outline, size * 0.1, pl.alpha, None);
+                    self.draw_text_anim(&mut pm, &lines, (pl.cx, pl.cy), size, &|_| style.color, style.outline, size * 0.1, pl.alpha, anim, since, &TextOpts::default());
                 } else if let Some(mut layer) = Pixmap::new(w.max(2), h.max(2)) {
                     // rotated: draw on a layer at the centre, then place it rotated
-                    self.draw_text_block(&mut layer, &lines, (wf / 2.0, hf / 2.0), size, &|_| style.color, style.outline, size * 0.1, pl.alpha, None);
+                    self.draw_text_anim(&mut layer, &lines, (wf / 2.0, hf / 2.0), size, &|_| style.color, style.outline, size * 0.1, pl.alpha, anim, since, &TextOpts::default());
                     let tr = Transform::from_translate(-wf / 2.0, -hf / 2.0).post_rotate(pl.rotation).post_translate(pl.cx, pl.cy);
                     pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None);
                 }
@@ -545,6 +641,18 @@ impl Renderer {
                 if since < d {
                     let q = since / d;
                     match transition {
+                        k if k.is_blend() => {
+                            if !opts.nested {
+                                let prev = if it.start > 1e-3 {
+                                    self.render_opts(ctx, it.start - 1e-3, w, h, RenderOpts { nested: true, ..opts })
+                                } else {
+                                    let mut b = Pixmap::new(w.max(2), h.max(2)).unwrap();
+                                    b.fill(Color::BLACK);
+                                    b
+                                };
+                                crate::shapes::blend(&mut pm, &prev, *k, q);
+                            }
+                        }
                         Anim::Fade | Anim::None => {
                             if *transition == Anim::Fade {
                                 let rect = Rect::from_xywh(0.0, 0.0, wf, hf).unwrap();
@@ -562,7 +670,7 @@ impl Renderer {
                                 pm.fill_rect(r, &paint(Rgba(25, 25, 35, 255), 1.0), Transform::identity(), None);
                             }
                         }
-                        Anim::Pop | Anim::Shake => {
+                        _ => {
                             let rect = Rect::from_xywh(0.0, 0.0, wf, hf).unwrap();
                             pm.fill_rect(rect, &paint(Rgba::WHITE, (1.0 - q) * 0.8), Transform::identity(), None);
                         }
@@ -593,7 +701,7 @@ impl Renderer {
     /// Subtitle of the line being spoken (with exit animation after it ends).
     pub fn draw_subtitles(&self, pm: &mut Pixmap, ctx: &FrameContext, t: f64) {
         let p = ctx.project;
-        let speaking = p.items.iter().filter(|i| i.active(t)).find(|i| i.as_line().is_some());
+        let speaking = p.items.iter().filter(|i| i.active(t) && !p.hidden(i.layer)).find(|i| i.as_line().is_some());
         if let Some(it) = speaking {
             if let Some(line) = it.as_line() {
                 self.draw_subtitle(pm, ctx, it, line, t, 0.0);
@@ -601,7 +709,7 @@ impl Renderer {
         } else if let Some(it) = p
             .items
             .iter()
-            .filter(|i| i.as_line().is_some() && i.end() <= t && t < i.end() + SUBTITLE_EXIT)
+            .filter(|i| i.as_line().is_some() && !p.hidden(i.layer) && i.end() <= t && t < i.end() + SUBTITLE_EXIT)
             .max_by(|a, b| a.end().total_cmp(&b.end()))
         {
             let exit = ((t - it.end()) / SUBTITLE_EXIT) as f32;
@@ -616,7 +724,7 @@ impl Renderer {
         let (pw, ph) = (p.settings.width.max(1) as f32, p.settings.height.max(1) as f32);
         let iw = w;
         let ih = (((w as f32) * ph / pw) as u32).max(2) & !1;
-        let inner = self.render_opts(ctx, t, iw, ih, RenderOpts { subtitles: false });
+        let inner = self.render_opts(ctx, t, iw, ih, RenderOpts { subtitles: false, nested: false });
         let mut out = Pixmap::new(w.max(2), h.max(2)).unwrap();
         out.fill(Color::BLACK);
         // background: the same picture, scaled to cover, blurred and darkened
@@ -658,7 +766,7 @@ impl Renderer {
         }
         bare.items.retain(|i| !matches!(i.kind, ItemKind::Visibility { .. }));
         let bctx = FrameContext { project: &bare, voices: ctx.voices };
-        let mut pm = self.render_opts(&bctx, spec.t.max(0.0), w, h, RenderOpts { subtitles: false });
+        let mut pm = self.render_opts(&bctx, spec.t.max(0.0), w, h, RenderOpts { subtitles: false, nested: false });
         if let Some(r) = Rect::from_xywh(0.0, 0.0, wf, hf) {
             pm.fill_rect(r, &paint(Rgba::BLACK, spec.darken.clamp(0.0, 0.9)), Transform::identity(), None);
         }
@@ -808,14 +916,15 @@ impl Renderer {
                     pm.draw_pixmap(0, 0, img.as_ref().as_ref(), &pp, tr, None);
                 }
             }
-            Appearance::Builtin { hair, accent, skin, body, hairstyle, hat } => {
+            Appearance::Builtin { hair, accent, skin, body, hairstyle, hat, clothes, eyes, accessory } => {
                 // render the pose once into a sprite (cached), then place it with the breathing/bounce transform
                 let oq = (open * 8.0).round() / 8.0;
                 let key = {
                     use std::hash::{Hash, Hasher};
                     let mut hs = std::collections::hash_map::DefaultHasher::new();
                     (hair.0, hair.1, hair.2, accent.0, accent.1, accent.2, skin.0, skin.1, skin.2).hash(&mut hs);
-                    (body, hairstyle, hat).hash(&mut hs);
+                    (body, hairstyle, hat, eyes, accessory).hash(&mut hs);
+                    clothes.map(|c| (c.0, c.1, c.2)).hash(&mut hs);
                     (expr.name(), mouth, (oq * 8.0) as u8, blink, size.to_bits()).hash(&mut hs);
                     hs.finish()
                 };
@@ -827,7 +936,7 @@ impl Renderer {
                         Some(sp) => sp,
                         None => {
                             let mut sp = Pixmap::new(sw, sh).unwrap();
-                            let look = BuiltinLook { hair: *hair, accent: *accent, skin: *skin, body: *body, hairstyle: *hairstyle, hat: *hat };
+                            let look = BuiltinLook { hair: *hair, accent: *accent, skin: *skin, body: *body, hairstyle: *hairstyle, hat: *hat, clothes: clothes.unwrap_or(*accent), eyes: *eyes, accessory: *accessory };
                             draw_builtin(&mut sp, &look, expr, mouth, oq, blink, sw as f32 / 2.0, sh as f32 - size * 0.02, size);
                             let sp = Arc::new(sp);
                             let mut m = self.sprites.lock().unwrap();
@@ -1146,16 +1255,22 @@ impl Renderer {
         let opts = TextOpts { font: st.font.as_deref().and_then(|f| self.font_file(f)), line_mul };
         let center = (w / 2.0, y0 + ruby_space + (box_h - ruby_space) / 2.0);
         let ow = st.outline_width * h;
-        if st.shadow > 0.0 {
+        // the static layers would give away text that has not appeared yet
+        let still = matches!(st.anim, TextAnim::None | TextAnim::Glow) || reveal.is_some() || since > 1.6 && st.anim != TextAnim::Wave;
+        if st.shadow > 0.0 && still {
             let d = st.shadow * h;
             let sh = Rgba(0, 0, 0, 160);
             self.draw_text_ex(pm, &lines, (center.0 + d, center.1 + d), size, &|_| sh, sh, ow + st.outline2_width * h, a * 0.8, None, &opts);
         }
-        if st.outline2_width > 0.0 {
+        if st.outline2_width > 0.0 && still {
             let c2 = st.outline2_color;
             self.draw_text_ex(pm, &lines, center, size, &|_| c2, c2, ow + st.outline2_width * h, a, None, &opts);
         }
-        self.draw_text_ex(pm, &lines, center, size, &fill, outl, ow, a, reveal, &opts);
+        if st.anim == TextAnim::None || reveal.is_some() {
+            self.draw_text_ex(pm, &lines, center, size, &fill, outl, ow, a, reveal, &opts);
+        } else {
+            self.draw_text_anim(pm, &lines, center, size, &fill, outl, ow, a, st.anim, since, &opts);
+        }
         // ruby (readings) above {漢字|よみ} segments
         if ruby_space > 0.0 {
             let parsed = kana::parse_markup(&src_text);
@@ -1336,11 +1451,18 @@ fn draw_head(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: char,
                 }
             }
             _ => {
+                let (kx, ky) = match look.eyes {
+                    Eyes::Big => (1.15, 1.22),
+                    Eyes::Sharp => (1.12, 0.82),
+                    Eyes::Sleepy => (1.05, 0.62),
+                    _ => (1.0, 1.0),
+                };
                 let (sx, sy) = match expr {
                     Expression::Surprised => (er * 1.0, er * 1.25),
                     Expression::Smug => (er * 0.95, er * 0.55),
                     _ => (er * 0.85, er * 1.1),
                 };
+                let (sx, sy) = (sx * kx, sy * ky);
                 let eye_rect = Rect::from_xywh(x - sx, ey - sy, sx * 2.0, sy * 2.0).unwrap();
                 if let Some(white) = PathBuilder::from_oval(eye_rect) {
                     pm.fill_path(&white, &paint(Rgba::WHITE, 1.0), FillRule::Winding, Transform::identity(), None);
@@ -1364,6 +1486,31 @@ fn draw_head(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: char,
                         pm.fill_path(&hl, &paint(Rgba::WHITE, 0.95), FillRule::Winding, Transform::identity(), None);
                     }
                     pm.stroke_path(&white, &paint(outline, 1.0), &stroke, Transform::identity(), None);
+                    if look.eyes == Eyes::Star {
+                        let mut b = PathBuilder::new();
+                        let k = sx * 0.55;
+                        for i in 0..10 {
+                            let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                            let d = if i % 2 == 0 { k } else { k * 0.42 };
+                            let (px, py) = (x + d * a.cos(), ey + d * a.sin());
+                            if i == 0 { b.move_to(px, py) } else { b.line_to(px, py) }
+                        }
+                        b.close();
+                        if let Some(p) = b.finish() {
+                            pm.fill_path(&p, &paint(Rgba(255, 235, 120, 255), 1.0), FillRule::Winding, Transform::identity(), None);
+                        }
+                    }
+                    if matches!(look.eyes, Eyes::Sharp | Eyes::Sleepy) && expr != Expression::Smug {
+                        // lid: rising outwards (sharp) or drooping (sleepy)
+                        let k = if look.eyes == Eyes::Sharp { -0.45 } else { 0.3 };
+                        let mut b = PathBuilder::new();
+                        b.move_to(x - s * sx * 1.05, ey - sy * 0.75);
+                        b.line_to(x + s * sx * 1.25, ey - sy * 0.75 + sy * k);
+                        if let Some(p) = b.finish() {
+                            let s2 = Stroke { width: line_w * 2.4, line_cap: LineCap::Round, ..Default::default() };
+                            pm.stroke_path(&p, &paint(outline, 1.0), &s2, Transform::identity(), None);
+                        }
+                    }
                     if expr == Expression::Smug {
                         // heavy upper lid
                         let mut b = PathBuilder::new();
@@ -1563,6 +1710,9 @@ pub struct BuiltinLook {
     pub body: BodyType,
     pub hairstyle: HairStyle,
     pub hat: Hat,
+    pub clothes: Rgba,
+    pub eyes: Eyes,
+    pub accessory: Accessory,
 }
 
 fn shade(c: Rgba, k: f32) -> Rgba {
@@ -1648,16 +1798,34 @@ fn draw_builtin(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: ch
         let shoulder = rx * if look.body == BodyType::Tall { 0.62 } else { 0.7 };
         let hem = rx * if look.body == BodyType::Tall { 0.95 } else { 0.9 };
         let foot = bottom - body_h * 0.08;
-        // arms (behind torso)
+        // arms (behind torso); the pose follows the expression
         for sd in [-1.0f32, 1.0] {
-            let mut pb = PathBuilder::new();
             let ax = cx + sd * shoulder;
-            pb.move_to(ax, neck + body_h * 0.08);
-            pb.cubic_to(ax + sd * rx * 0.3, neck + body_h * 0.25, ax + sd * rx * 0.28, neck + body_h * 0.45, ax + sd * rx * 0.15, neck + body_h * 0.55);
-            pb.line_to(ax - sd * rx * 0.05, neck + body_h * 0.5);
-            pb.close();
-            fill_stroke(pm, pb, shade(look.accent, 0.85), outline, lw);
-            if let Some(h) = PathBuilder::from_circle(ax + sd * rx * 0.1, neck + body_h * 0.57, rx * 0.1) {
+            let ay = neck + body_h * 0.12;
+            // hand position relative to the shoulder
+            let (hx, hy) = match expr {
+                Expression::Happy => (0.42, -0.24),
+                Expression::Surprised => (0.36, 0.02),
+                Expression::Angry => (0.06, 0.36),
+                Expression::Smug if sd > 0.0 => (0.10, 0.34),
+                Expression::Smug => (0.38, 0.06),
+                Expression::Sad => (-0.06, 0.40),
+                // a small gesture while talking
+                Expression::Normal if sd > 0.0 => (0.24 + 0.08 * open, 0.42 - 0.3 * open),
+                Expression::Normal => (0.16, 0.46),
+            };
+            let (tx, ty) = (ax + sd * rx * hx, ay + body_h * hy);
+            let (mx, my) = ((ax + tx) / 2.0 + sd * rx * 0.12, (ay + ty) / 2.0 + body_h * 0.08);
+            let mut pb = PathBuilder::new();
+            pb.move_to(ax - sd * rx * 0.05, ay);
+            pb.quad_to(mx, my, tx, ty);
+            if let Some(p) = pb.finish() {
+                let w = rx * 0.19;
+                let st = |w: f32| Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+                pm.stroke_path(&p, &paint(outline, 1.0), &st(w + lw * 2.0), Transform::identity(), None);
+                pm.stroke_path(&p, &paint(shade(look.clothes, 0.85), 1.0), &st(w), Transform::identity(), None);
+            }
+            if let Some(h) = PathBuilder::from_circle(tx, ty, rx * 0.11) {
                 pm.fill_path(&h, &paint(look.skin, 1.0), FillRule::Winding, Transform::identity(), None);
                 pm.stroke_path(&h, &paint(outline, 1.0), &Stroke { width: lw, ..Default::default() }, Transform::identity(), None);
             }
@@ -1695,11 +1863,11 @@ fn draw_builtin(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: ch
             fp.shader = LinearGradient::new(
                 Point::from_xy(0.0, neck),
                 Point::from_xy(0.0, skirt_end),
-                vec![GradientStop::new(0.0, color(look.accent, 1.0)), GradientStop::new(1.0, color(shade(look.accent, 0.78), 1.0))],
+                vec![GradientStop::new(0.0, color(look.clothes, 1.0)), GradientStop::new(1.0, color(shade(look.clothes, 0.78), 1.0))],
                 SpreadMode::Pad,
                 Transform::identity(),
             )
-            .unwrap_or(Shader::SolidColor(color(look.accent, 1.0)));
+            .unwrap_or(Shader::SolidColor(color(look.clothes, 1.0)));
             pm.fill_path(&p, &fp, FillRule::Winding, Transform::identity(), None);
             pm.stroke_path(&p, &paint(outline, 1.0), &Stroke { width: lw, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
         }
@@ -1721,6 +1889,69 @@ fn draw_builtin(pm: &mut Pixmap, look: &BuiltinLook, expr: Expression, mouth: ch
 
     // ---- head ----
     draw_head(pm, look, expr, mouth, open, blink, cx, head_bottom, head, 1.0, false);
+
+    // ---- accessory ----
+    let st = |w: f32| Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+    let (eye_y, eye_x, eye_r) = (face_cy + ry * 0.02, rx * 0.38, rx * 0.24);
+    match look.accessory {
+        Accessory::Glasses | Accessory::Sunglasses => {
+            let dark = look.accessory == Accessory::Sunglasses;
+            for sd in [-1.0f32, 1.0] {
+                if let Some(c) = PathBuilder::from_oval(Rect::from_xywh(cx + sd * eye_x - eye_r, eye_y - eye_r * 0.9, eye_r * 2.0, eye_r * 1.8).unwrap()) {
+                    pm.fill_path(&c, &paint(if dark { Rgba(20, 20, 30, 255) } else { Rgba(200, 230, 255, 255) }, if dark { 0.88 } else { 0.18 }), FillRule::Winding, Transform::identity(), None);
+                    pm.stroke_path(&c, &paint(Rgba(50, 40, 50, 255), 1.0), &st(lw * 1.6), Transform::identity(), None);
+                }
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx + sd * (eye_x + eye_r), eye_y);
+                pb.line_to(cx + sd * rx * 0.95, eye_y - ry * 0.05);
+                if let Some(p) = pb.finish() {
+                    pm.stroke_path(&p, &paint(Rgba(50, 40, 50, 255), 1.0), &st(lw * 1.6), Transform::identity(), None);
+                }
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - eye_x + eye_r, eye_y - eye_r * 0.1);
+            pb.quad_to(cx, eye_y - eye_r * 0.45, cx + eye_x - eye_r, eye_y - eye_r * 0.1);
+            if let Some(p) = pb.finish() {
+                pm.stroke_path(&p, &paint(Rgba(50, 40, 50, 255), 1.0), &st(lw * 1.6), Transform::identity(), None);
+            }
+        }
+        Accessory::Hairpin => {
+            for i in 0..2 {
+                let (x, y) = (cx + rx * 0.52, face_cy - ry * (0.52 - 0.12 * i as f32));
+                let mut pb = PathBuilder::new();
+                pb.move_to(x - rx * 0.13, y + ry * 0.05);
+                pb.line_to(x + rx * 0.13, y - ry * 0.05);
+                if let Some(p) = pb.finish() {
+                    pm.stroke_path(&p, &paint(outline, 1.0), &st(rx * 0.05 + lw * 1.6), Transform::identity(), None);
+                    pm.stroke_path(&p, &paint(Rgba(255, 215, 70, 255), 1.0), &st(rx * 0.05), Transform::identity(), None);
+                }
+            }
+        }
+        Accessory::Headphones => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - rx * 1.0, face_cy);
+            pb.cubic_to(cx - rx * 0.95, top - ry * 0.18, cx + rx * 0.95, top - ry * 0.18, cx + rx * 1.0, face_cy);
+            if let Some(p) = pb.finish() {
+                pm.stroke_path(&p, &paint(outline, 1.0), &st(rx * 0.09 + lw * 2.0), Transform::identity(), None);
+                pm.stroke_path(&p, &paint(Rgba(70, 75, 90, 255), 1.0), &st(rx * 0.09), Transform::identity(), None);
+            }
+            for sd in [-1.0f32, 1.0] {
+                let mut pb = PathBuilder::new();
+                rounded_rect(&mut pb, Rect::from_xywh(cx + sd * rx * 1.0 - rx * 0.13, face_cy - ry * 0.2, rx * 0.26, ry * 0.44).unwrap(), rx * 0.1);
+                fill_stroke(pm, pb, look.clothes, outline, lw);
+            }
+        }
+        Accessory::Scarf => {
+            let y = (head_bottom - ry * 0.1).min(bottom - ry * 0.16);
+            let mut pb = PathBuilder::new();
+            rounded_rect(&mut pb, Rect::from_xywh(cx + rx * 0.22, y, rx * 0.24, (ry * 0.5).min(bottom - y - lw).max(1.0)).unwrap(), rx * 0.05);
+            fill_stroke(pm, pb, shade(look.clothes, 0.8), outline, lw);
+            let mut pb = PathBuilder::new();
+            rounded_rect(&mut pb, Rect::from_xywh(cx - rx * 0.66, y - ry * 0.1, rx * 1.32, ry * 0.24).unwrap(), ry * 0.12);
+            fill_stroke(pm, pb, look.clothes, outline, lw);
+        }
+        Accessory::None => {}
+    }
 
     // ---- headwear ----
     let ht = top - ry * 0.12;
@@ -1898,7 +2129,7 @@ mod builtin_look_tests {
     use super::*;
 
     fn look(body: BodyType, hairstyle: HairStyle, hat: Hat) -> BuiltinLook {
-        BuiltinLook { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255), body, hairstyle, hat }
+        BuiltinLook { hair: Rgba(250, 215, 90, 255), accent: Rgba(30, 30, 40, 255), skin: Rgba(255, 228, 205, 255), body, hairstyle, hat, clothes: Rgba(30, 30, 40, 255), eyes: Eyes::Round, accessory: Accessory::None }
     }
 
     #[test]
@@ -1939,8 +2170,9 @@ mod builtin_look_tests {
         ];
         let mut sheet = Pixmap::new(cw * combos.len() as u32, ch).unwrap();
         sheet.fill(Color::from_rgba8(200, 220, 240, 255));
+        let ex = [(Eyes::Round, Accessory::None), (Eyes::Sharp, Accessory::Glasses), (Eyes::Star, Accessory::Headphones), (Eyes::Big, Accessory::Scarf), (Eyes::Sharp, Accessory::Sunglasses), (Eyes::Sleepy, Accessory::Hairpin)];
         for (i, (b, h, hat, e, hair, acc)) in combos.into_iter().enumerate() {
-            let l = BuiltinLook { hair, accent: acc, skin: Rgba(255, 228, 205, 255), body: b, hairstyle: h, hat };
+            let l = BuiltinLook { hair, accent: acc, skin: Rgba(255, 228, 205, 255), body: b, hairstyle: h, hat, clothes: Rgba(70, 110, 200, 255), eyes: ex[i].0, accessory: ex[i].1 };
             draw_builtin(&mut sheet, &l, e, 'a', 0.5, false, cw as f32 * (i as f32 + 0.5), ch as f32 - size * 0.02, size);
         }
         sheet.save_png(path).unwrap();

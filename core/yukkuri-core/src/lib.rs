@@ -2,6 +2,12 @@
 
 pub mod ai;
 pub mod audio;
+pub mod audiofx;
+pub mod package;
+pub mod sfx;
+pub mod shapes;
+pub mod textimport;
+pub mod review;
 pub mod dialog;
 pub mod effects;
 pub mod library;

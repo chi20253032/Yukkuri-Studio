@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,7 +36,7 @@ private val rulerHeight = 22.dp
 
 /** `{漢字|よみ}` → `漢字` (same as the subtitle shows). */
 fun displayText(s: String): String = Regex("""\{([^|{}]*)\|[^{}]*\}""").replace(s) { it.groupValues[1] }
-private val headerWidth = 76.dp
+private val minimapHeight = 14.dp
 
 private fun fileName(p: String) = p.substringAfterLast('/').substringAfterLast('\\')
 
@@ -49,11 +51,13 @@ fun itemLabel(p: Project, it: Item): String = when (val k = it.kind) {
     is ItemKind.Video -> "🎬 " + fileName(k.path)
     is ItemKind.Visibility -> (if (k.visible) "表示: " else "非表示: ") + (p.character(k.character)?.name ?: k.character)
     is ItemKind.Effect -> "✦ " + k.effect.label
+    is ItemKind.Shape -> "◆ " + k.shape.label + if (k.text.isBlank()) "" else ": " + k.text.lineSequence().first()
 }
 
 @Composable
 private fun itemColor(p: Project, it: Item): Color {
     val cs = MaterialTheme.colorScheme
+    it.extra.color?.let { c -> return Color(c.r, c.g, c.b) }
     return when (val k = it.kind) {
         is ItemKind.Line -> p.character(k.character)?.outline?.let { Color(it.r, it.g, it.b) } ?: cs.primary
         is ItemKind.Telop -> cs.tertiary
@@ -63,6 +67,7 @@ private fun itemColor(p: Project, it: Item): Color {
         is ItemKind.Video -> Color(0xFF6A1B9A)
         is ItemKind.Visibility -> cs.outline
         is ItemKind.Effect -> Color(0xFFE65100)
+        is ItemKind.Shape -> Color(0xFF00796B)
     }
 }
 
@@ -103,13 +108,12 @@ fun Timeline(state: AppState, modifier: Modifier) {
     Surface(modifier.pressFocus(state), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column {
             TimelineToolbar(state, p)
-            Row(Modifier.fillMaxSize()) {
+            val headerWidth = if (isCompact()) 84.dp else 128.dp
+            Minimap(state, p, total, pxPerSec, scroll, Modifier.fillMaxWidth().padding(start = headerWidth).height(minimapHeight))
+            val lanes = rulerHeight + laneHeight * Layers.names.size
+            Row(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).height(lanes)) {
                 Column(Modifier.width(headerWidth).padding(top = rulerHeight)) {
-                    Layers.names.forEach { n ->
-                        Box(Modifier.height(laneHeight).fillMaxWidth().padding(start = 12.dp), contentAlignment = Alignment.CenterStart) {
-                            Text(n, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        }
-                    }
+                    Layers.names.indices.forEach { TrackHeader(state, p.track(it), compact = headerWidth < 100.dp) }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(scroll)) {
                     Box(Modifier.width(widthDp).fillMaxHeight()) {
@@ -123,7 +127,8 @@ fun Timeline(state: AppState, modifier: Modifier) {
                                             detectTapGestures { o -> state.select(null); state.seek(o.x / pxPerSec.toDouble()) }
                                         },
                                 ) {
-                                    p.items.filter { it.layer == layer }.forEach { item -> TimelineItem(state, p, item, pxPerSec, drag, tol) }
+                                    val track = p.track(layer)
+                                    p.items.filter { it.layer == layer }.forEach { item -> key(item.id) { TimelineItem(state, p, item, track, pxPerSec, drag, tol) } }
                                 }
                             }
                         }
@@ -157,6 +162,13 @@ private fun TimelineToolbar(state: AppState, p: Project) {
         Spacer(Modifier.weight(1f))
         val n = state.selectedIds().size
         if (n > 1) AssistChip(onClick = { state.select(null) }, label = { Text("$n 件選択中") }, modifier = Modifier.padding(end = 4.dp))
+        IconButton(onClick = { state.addMarker() }) { Icon(Icons.Filled.BookmarkAdd, "マーカーを付ける") }
+        if (!isCompact()) FilterChip(
+            selected = state.config.ripple,
+            onClick = { state.toggleRipple() },
+            label = { Text("詰める") },
+            modifier = Modifier.padding(end = 4.dp),
+        )
         FilterChip(
             selected = state.snapEnabled,
             onClick = { state.snapEnabled = !state.snapEnabled },
@@ -214,6 +226,16 @@ private fun Ruler(state: AppState, total: Double, pxPerSec: Float, drag: DragSta
             Box(Modifier.offset(x = x).width(1.dp).height(rulerHeight).background(MaterialTheme.colorScheme.outlineVariant))
             t += step
         }
+        state.project?.markers?.forEach { m ->
+            val x = with(density) { (m.t * pxPerSec).toFloat().toDp() }
+            Row(
+                Modifier.offset(x = x - 5.dp).height(rulerHeight).pointerHoverIcon(PointerIcon.Hand).pointerInput(m) { detectTapGestures { state.editMarker = m } },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Bookmark, m.text.ifBlank { "マーカー" }, Modifier.size(14.dp), tint = Color(m.color.r, m.color.g, m.color.b))
+                if (m.text.isNotBlank()) Text(m.text, style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(horizontal = 3.dp))
+            }
+        }
         // scene markers on the ruler
         state.project?.items?.filter { it.kind is ItemKind.Scene }?.forEach { s ->
             val x = with(density) { (s.start * pxPerSec).toFloat().toDp() }
@@ -261,7 +283,7 @@ private fun EndMarker(state: AppState, p: Project, pxPerSec: Float, drag: DragSt
 }
 
 @Composable
-private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Float, drag: DragState, tol: () -> Double) {
+private fun TimelineItem(state: AppState, p: Project, item: Item, track: Track, pxPerSec: Float, drag: DragState, tol: () -> Double) {
     val density = LocalDensity.current
     val sel = item.id == state.selected || item.id in state.selection
     val moving = item.id in drag.ids
@@ -277,6 +299,9 @@ private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Floa
     val w = with(density) { (dur * pxPerSec).toFloat().coerceAtLeast(6f).toDp() }
     val color = itemColor(p, item)
     val outside = item.start >= p.duration - 1e-6
+    val off = track.hidden && !item.hasSound || track.muted && item.hasSound && item.kind !is ItemKind.Video || track.hidden && track.muted
+    val key = waveKey(item)
+    if (item.hasSound && item.duration * pxPerSec > 24) LaunchedEffect(key, state.busy == null) { state.loadWaveform(item) }
     val handle = if (state.platform.isDesktop) 6.dp else 14.dp
 
     Box(
@@ -286,7 +311,7 @@ private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Floa
             .fillMaxHeight()
             .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(color.copy(alpha = if (sel) 0.95f else if (outside) 0.35f else 0.72f))
+            .background(color.copy(alpha = if (off) 0.2f else if (sel) 0.95f else if (outside) 0.35f else 0.72f))
             .then(if (sel) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(8.dp)) else Modifier)
             .pointerInput(item.id) {
                 detectTapGestures(
@@ -299,13 +324,15 @@ private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Floa
                     onLongPress = { state.select(item.id, additive = true) },
                 )
             }
-            .pointerInput(item.id, item.start, item.layer, pxPerSec) {
+            .pointerInput(item.id, item.start, item.layer, pxPerSec, track.locked) {
+                if (track.locked) return@pointerInput
                 var raw = 0.0
                 var rawY = 0f
                 detectDragGestures(
                     onDragStart = {
                         if (item.id !in state.selection && item.id != state.selected) state.select(item.id)
-                        drag.ids = state.selectedIds().toSet()
+                        // items on locked tracks stay where they are
+                        drag.ids = state.selectedIds().filter { id -> p.items.firstOrNull { it.id == id }?.let { !p.track(it.layer).locked } == true }.toSet()
                         raw = 0.0; rawY = 0f
                         drag.dx = 0.0; drag.dLayer = 0
                     },
@@ -344,8 +371,18 @@ private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Floa
             },
         contentAlignment = Alignment.CenterStart,
     ) {
+        state.waveforms[key]?.takeIf { it.isNotEmpty() }?.let { peaks ->
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val n = peaks.size
+                val step = size.width / n
+                for (i in 0 until n) {
+                    val h = (peaks[i] * size.height).coerceAtLeast(1f)
+                    drawRect(Color.White.copy(alpha = 0.35f), androidx.compose.ui.geometry.Offset(i * step, size.height - h), androidx.compose.ui.geometry.Size((step * 0.8f).coerceAtLeast(1f), h))
+                }
+            }
+        }
         Text(
-            itemLabel(p, item),
+            (if (item.extra.group != null) "🔗" else "") + itemLabel(p, item),
             color = Color.White,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
@@ -359,7 +396,7 @@ private fun TimelineItem(state: AppState, p: Project, item: Item, pxPerSec: Floa
                 Box(Modifier.offset(x = kx - 3.dp, y = 8.dp).size(6.dp).clip(RoundedCornerShape(1.dp)).background(Color.White.copy(alpha = 0.9f)))
             }
         }
-        if (sel && resizable(item)) {
+        if (sel && resizable(item) && !track.locked) {
             for (left in listOf(true, false)) {
                 Box(
                     Modifier
@@ -405,5 +442,76 @@ fun Modifier.pressFocus(state: AppState): Modifier = pointerInput(Unit) {
             val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
             if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press) state.focusEditor()
         }
+    }
+}
+
+/** Name and switches of one track. */
+@Composable
+private fun TrackHeader(state: AppState, t: Track, compact: Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    val sound = t.layer in listOf(Layers.LINE, Layers.BGM, Layers.SE, Layers.VIDEO)
+    val picture = t.layer != Layers.BGM && t.layer != Layers.SE
+    val name = t.name.ifBlank { Layers.names[t.layer] }
+    Box(Modifier.height(laneHeight).fillMaxWidth()) {
+        Row(Modifier.fillMaxSize().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.weight(1f).clickable { menu = true }, style = MaterialTheme.typography.labelMedium, color = if (t.solo) cs.primary else cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            @Composable
+            fun toggle(on: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, next: Track) {
+                if (compact && !on) return
+                Icon(icon, label, Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).clickable { state.setTrack(next) }.padding(3.dp), tint = if (on) cs.error else cs.outline)
+            }
+            if (picture) toggle(t.hidden, if (t.hidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (t.hidden) "${name}を表示" else "${name}を隠す", t.copy(hidden = !t.hidden))
+            if (sound) toggle(t.muted, if (t.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, if (t.muted) "${name}の音を出す" else "${name}をミュート", t.copy(muted = !t.muted))
+            toggle(t.locked, if (t.locked) Icons.Filled.Lock else Icons.Filled.LockOpen, if (t.locked) "${name}のロックを外す" else "${name}をロック", t.copy(locked = !t.locked))
+        }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            @Composable
+            fun entry(label: String, on: Boolean, next: Track) = DropdownMenuItem(
+                text = { Text(label) }, leadingIcon = { if (on) Icon(Icons.Filled.Check, null) }, onClick = { menu = false; state.setTrack(next) },
+            )
+            DropdownMenuItem(text = { Text("名前を変える") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { menu = false; rename = true })
+            if (picture) entry("隠す", t.hidden, t.copy(hidden = !t.hidden))
+            if (sound) entry("ミュート", t.muted, t.copy(muted = !t.muted))
+            if (sound) entry("この音だけ聞く（ソロ）", t.solo, t.copy(solo = !t.solo))
+            entry("ロック（動かせなくする）", t.locked, t.copy(locked = !t.locked))
+        }
+    }
+    if (rename) {
+        var text by remember { mutableStateOf(t.name) }
+        AlertDialog(
+            onDismissRequest = { rename = false },
+            title = { Text("トラックの名前") },
+            text = { OutlinedTextField(text, { text = it }, placeholder = { Text(Layers.names[t.layer]) }, singleLine = true) },
+            confirmButton = { Button(onClick = { state.setTrack(t.copy(name = text.trim())); rename = false }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { rename = false }) { Text("キャンセル") } },
+        )
+    }
+}
+
+/** The whole video in one thin strip; the frame shows what the timeline displays. */
+@Composable
+private fun Minimap(state: AppState, p: Project, total: Double, pxPerSec: Float, scroll: ScrollState, modifier: Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val bars = p.items.filter { it.kind !is ItemKind.Visibility }.map { it to itemColor(p, it) }
+    fun jump(x: Float, w: Float) {
+        val t = x / w * total
+        val to = (t * pxPerSec - scroll.viewportSize / 2).toInt().coerceIn(0, scroll.maxValue)
+        state.scopeLaunch { scroll.scrollTo(to) }
+    }
+    androidx.compose.foundation.Canvas(
+        modifier.background(cs.surfaceContainerHighest)
+            .pointerInput(total, pxPerSec) { detectTapGestures { jump(it.x, size.width.toFloat()) } }
+            .pointerInput(total, pxPerSec) { detectDragGestures { c, _ -> c.consume(); jump(c.position.x, size.width.toFloat()) } },
+    ) {
+        val k = (size.width / total).toFloat()
+        val row = size.height / Layers.names.size
+        for ((it, c) in bars) drawRect(c, androidx.compose.ui.geometry.Offset(it.start.toFloat() * k, it.layer * row), androidx.compose.ui.geometry.Size((it.duration.toFloat() * k).coerceAtLeast(1.5f), row))
+        val a = scroll.value / pxPerSec * k
+        val w = scroll.viewportSize / pxPerSec * k
+        drawRect(cs.primary.copy(alpha = 0.15f), androidx.compose.ui.geometry.Offset(a, 0f), androidx.compose.ui.geometry.Size(w, size.height))
+        drawRect(cs.primary, androidx.compose.ui.geometry.Offset(a, 0f), androidx.compose.ui.geometry.Size(w, size.height), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+        drawRect(cs.error, androidx.compose.ui.geometry.Offset(state.time.toFloat() * k - 1f, 0f), androidx.compose.ui.geometry.Size(2f, size.height))
     }
 }

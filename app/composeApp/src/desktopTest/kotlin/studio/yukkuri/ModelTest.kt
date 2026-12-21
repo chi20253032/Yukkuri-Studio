@@ -1,5 +1,7 @@
 package studio.yukkuri
 
+import studio.yukkuri.ui.editorCommands
+import studio.yukkuri.ui.prettyShortcut
 import studio.yukkuri.data.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -83,5 +85,32 @@ class ModelTest {
         assertEquals(BodyType.Chibi, new.body)
         assertEquals(HairStyle.LongHair, new.hairstyle)
         assertEquals(Hat.CatEars, new.hat)
+    }
+
+    @Test
+    fun v3FieldsSurviveARoundTrip() {
+        val item = Item(
+            id = "a", layer = Layers.SHAPE, start = 1.0, duration = 2.0,
+            kind = ItemKind.Shape(ShapeKind.BarChart, text = "夏=80"),
+            extra = Extra(fadeIn = 0.5f, echo = 0.2f, chroma = Chroma(), group = "g", color = Rgba(1, 2, 3), tune = listOf(MoraTune(2f, 1.2f))),
+        )
+        val json = YkJson.encodeToString(Item.serializer(), item)
+        assertEquals(item, YkJson.decodeFromString(Item.serializer(), json))
+    }
+
+    @Test
+    fun groupsAreSelectedTogether() {
+        fun it(id: String, g: String?) = Item(id = id, layer = 0, start = 0.0, duration = 1.0, kind = ItemKind.Telop("x"), extra = Extra(group = g))
+        val p = Project(id = "p", name = "p", items = listOf(it("a", "g"), it("b", "g"), it("c", null)))
+        assertEquals(setOf("a", "b"), p.withGroups(listOf("a")).toSet())
+        assertEquals(setOf("c"), p.withGroups(listOf("c")).toSet())
+    }
+
+    @Test
+    fun everyShortcutBelongsToOneCommand() {
+        val keys = editorCommands.flatMap { it.keys.split('|') }.filter { it.isNotEmpty() }
+        assertEquals(keys.size, keys.toSet().size, "duplicate: ${keys.groupBy { it }.filter { it.value.size > 1 }.keys}")
+        assertEquals(editorCommands.size, editorCommands.map { it.id }.toSet().size)
+        assertEquals("Ctrl+← / +", prettyShortcut("Ctrl+Left|+"))
     }
 }

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,9 +41,6 @@ import studio.yukkuri.data.*
 @Composable
 fun EditorScreen(state: AppState, onSettings: () -> Unit) {
     val p = state.project ?: return
-    var showExport by remember { mutableStateOf(false) }
-    var showScript by remember { mutableStateOf(false) }
-    var showReplace by remember { mutableStateOf(false) }
     var editCharacter by remember { mutableStateOf<Character?>(null) }
 
     val rootFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -69,26 +67,12 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                     }
                 }
             }
-            .onKeyEvent { e -> rootFocused && handleEditorKey(state, e) }
+            .onKeyEvent { e -> rootFocused && state.handleShortcut(e, typing = false) }
             .onPreviewKeyEvent { e ->
             state.altHeld = e.isAltPressed
             state.ctrlHeld = e.isCtrlPressed || e.isMetaPressed
             state.shiftHeld = e.isShiftPressed
-            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            val ctrl = e.isCtrlPressed || e.isMetaPressed
-            when {
-                ctrl && e.key == Key.Z && !e.isShiftPressed -> { state.undo(); true }
-                ctrl && (e.key == Key.Y || (e.key == Key.Z && e.isShiftPressed)) -> { state.redo(); true }
-                ctrl && e.key == Key.S -> { state.save(e.isShiftPressed); true }
-                ctrl && e.key == Key.E -> { showExport = true; true }
-                ctrl && e.key == Key.H -> { showReplace = true; true }
-                ctrl && e.key == Key.Delete -> { state.deleteSelected(); true }
-                ctrl && e.key == Key.G -> { state.showAiGenerate = true; true }
-                ctrl && e.key == Key.L -> { state.showLibrary = true; true }
-                e.key == Key.F1 -> { state.showShortcuts = true; true }
-                e.key == Key.F5 || (ctrl && e.key == Key.Spacebar) -> { state.togglePlay(); true }
-                else -> false
-            }
+            state.handleShortcut(e, typing = true)
         },
         topBar = {
             TopAppBar(
@@ -109,11 +93,12 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                         Text(it, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 8.dp))
                     }
                     val compact = isCompact()
-                    IconButton(onClick = { state.undo() }, enabled = state.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
+                    IconButton(onClick = { state.undo() }, enabled = state.canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す" + (state.undoLabel?.let { ": $it" } ?: "")) }
                     if (!compact) {
-                        IconButton(onClick = { state.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直す") }
-                        IconButton(onClick = { showReplace = true }) { Icon(Icons.Filled.FindReplace, "置換") }
-                        IconButton(onClick = { showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
+                        IconButton(onClick = { state.redo() }, enabled = state.canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直す" + (state.redoLabel?.let { ": $it" } ?: "")) }
+                        IconButton(onClick = { state.showPalette = true }) { Icon(Icons.Filled.Search, "コマンドを探す (Ctrl+K)") }
+                        IconButton(onClick = { state.showScriptView = true }) { Icon(Icons.AutoMirrored.Filled.ViewList, "台本ビュー") }
+                        IconButton(onClick = { state.showScript = true }) { Icon(Icons.Filled.Code, "YKScript") }
                         IconButton(onClick = { state.showProjectSettings = true }) { Icon(Icons.Filled.Tune, "動画設定") }
                         ToolsMenu(state)
                         IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "設定") }
@@ -123,16 +108,18 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                         Icon(Icons.Filled.AutoAwesome, "AIと作る")
                     }
                     if (compact) {
-                        FilledIconButton(onClick = { showExport = true }) { Icon(Icons.Filled.Movie, "書き出し") }
+                        FilledIconButton(onClick = { state.showExport = true }) { Icon(Icons.Filled.Movie, "書き出し") }
                         var more by remember { mutableStateOf(false) }
                         Box {
                             IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "その他") }
                             DropdownMenu(more, onDismissRequest = { more = false }) {
                                 listOf<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>(
+                                    Triple("コマンドを探す", Icons.Filled.Search) { state.showPalette = true },
+                                    Triple("台本ビュー", Icons.AutoMirrored.Filled.ViewList) { state.showScriptView = true },
                                     Triple("やり直す", Icons.AutoMirrored.Filled.Redo) { state.redo() },
                                     Triple("保存", Icons.Filled.Save) { state.save() },
-                                    Triple("一括置換", Icons.Filled.FindReplace) { showReplace = true },
-                                    Triple("YKScript", Icons.Filled.Code) { showScript = true },
+                                    Triple("一括置換", Icons.Filled.FindReplace) { state.showReplace = true },
+                                    Triple("YKScript", Icons.Filled.Code) { state.showScript = true },
                                     Triple("動画設定", Icons.Filled.Tune) { state.showProjectSettings = true },
                                     Triple("設定", Icons.Filled.Settings, onSettings),
                                     Triple("素材ライブラリ", Icons.Filled.PhotoLibrary) { state.showLibrary = true },
@@ -148,7 +135,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                         }
                     } else {
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { showExport = true }, shapes = ButtonDefaults.shapes()) {
+                        Button(onClick = { state.showExport = true }, shapes = ButtonDefaults.shapes()) {
                             Icon(Icons.Filled.Movie, null)
                             Spacer(Modifier.width(6.dp))
                             Text("書き出し")
@@ -171,6 +158,7 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
         }
         Column(Modifier.fillMaxSize()) {
             UpdateBanner(state)
+            GuideBanner(state)
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 AssetPanel(state, onEditCharacter = { editCharacter = it }, modifier = Modifier.width(270.dp).fillMaxHeight())
                 PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
@@ -181,61 +169,22 @@ fun EditorScreen(state: AppState, onSettings: () -> Unit) {
                     Inspector(state, Modifier.width(320.dp).fillMaxHeight())
                 }
             }
-            Timeline(state, Modifier.fillMaxWidth().height(timelineHeight))
+            Timeline(state, Modifier.fillMaxWidth().height(minOf(timelineHeight, this@BoxWithConstraints.maxHeight * 0.5f)))
         }
         }
     }
-    if (showExport) ExportDialog(state) { showExport = false }
-    if (showScript) ScriptDialog(state) { showScript = false }
+    if (state.showExport) ExportDialog(state) { state.showExport = false }
+    if (state.showScript) ScriptDialog(state) { state.showScript = false }
     if (state.showProjectSettings) ProjectSettingsDialog(state) { state.showProjectSettings = false }
-    if (showReplace) ReplaceDialog(state) { showReplace = false }
+    if (state.showReplace) ReplaceDialog(state) { state.showReplace = false }
     editCharacter?.let { c -> CharacterDialog(state, c) { editCharacter = null } }
     if (state.showRecorder) RecorderDialog(state) { state.showRecorder = false }
     if (state.missingFiles.isNotEmpty()) RelinkDialog(state)
     V2Dialogs(state)
+    V3Dialogs(state)
 }
 
-val timelineHeight = 40.dp + 22.dp + 28.dp * 9 + 8.dp
-
-/** Single-key shortcuts. Runs after text fields had their chance, so typing never triggers them. */
-private fun handleEditorKey(state: AppState, e: KeyEvent): Boolean {
-    if (e.type != KeyEventType.KeyDown) return false
-    val p = state.project ?: return false
-    val ctrl = e.isCtrlPressed || e.isMetaPressed
-    val frame = 1.0 / p.settings.fps.coerceAtLeast(1)
-    return when {
-        ctrl && e.key == Key.C -> { state.copySelection(); true }
-        ctrl && e.key == Key.X -> { state.copySelection(cut = true); true }
-        ctrl && e.key == Key.V -> { state.paste(); true }
-        ctrl && e.key == Key.D -> { state.duplicateSelection(); true }
-        ctrl && e.key == Key.A -> { state.selectAll(); true }
-        ctrl -> false
-        e.key == Key.Spacebar -> { state.togglePlay(); true }
-        e.key == Key.K -> { state.stop(); true }
-        e.key == Key.L -> { if (!state.playing) state.play(); true }
-        e.key == Key.J -> { state.stop(); state.seek((state.time - 2.0).coerceAtLeast(0.0)); true }
-        e.key == Key.S -> { state.splitAtPlayhead(); true }
-        e.key == Key.M -> { state.addItem(state.newItemAt(ItemKind.Scene("シーン"), Layers.SCENE, 2.2).copy(animIn = Anim.None, animOut = Anim.None)); true }
-        (e.key == Key.Delete || e.key == Key.Backspace) && e.isShiftPressed -> { state.rippleDelete(); true }
-        e.key == Key.Delete || e.key == Key.Backspace -> { state.deleteSelected(); true }
-        e.key == Key.DirectionLeft -> { state.seek((state.time - if (e.isShiftPressed) 1.0 else frame).coerceAtLeast(0.0)); true }
-        e.key == Key.DirectionRight -> { state.seek(state.time + if (e.isShiftPressed) 1.0 else frame); true }
-        e.key == Key.DirectionUp || e.key == Key.DirectionDown -> {
-            // jump between item edges
-            val pts = p.snapPoints(emptySet()).distinct()
-            val t = if (e.key == Key.DirectionUp) pts.lastOrNull { it < state.time - 1e-3 } else pts.firstOrNull { it > state.time + 1e-3 }
-            t?.let { state.seek(it) }
-            true
-        }
-        e.key == Key.MoveHome -> { state.seek(0.0); true }
-        e.key == Key.MoveEnd -> { state.seek(p.duration); true }
-        e.key == Key.Escape -> { state.select(null); true }
-        e.key == Key.N -> { state.snapEnabled = !state.snapEnabled; state.toast(if (state.snapEnabled) "スナップ: オン" else "スナップ: オフ"); true }
-        e.key == Key.Equals || e.key == Key.Plus -> { state.tlZoom = (state.tlZoom * 1.4f).coerceAtMost(800f); true }
-        e.key == Key.Minus -> { state.tlZoom = (state.tlZoom / 1.4f).coerceAtLeast(8f); true }
-        else -> false
-    }
-}
+val timelineHeight = 40.dp + 22.dp + 28.dp * Layers.names.size + 14.dp + 8.dp
 
 @Composable
 private fun ToolsMenu(state: AppState) {
@@ -243,22 +192,28 @@ private fun ToolsMenu(state: AppState) {
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.Apps, "ツール") }
         DropdownMenu(open, onDismissRequest = { open = false }) {
-            listOf<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>(
-                Triple("素材ライブラリ (Ctrl+L)", Icons.Filled.PhotoLibrary) { state.showLibrary = true },
-                Triple("AIで動画を生成 (Ctrl+G)", Icons.Filled.AutoAwesome) { state.showAiGenerate = true },
-                Triple("選択範囲をAIで書き換え", Icons.Filled.EditNote) { state.showAiRewrite = true },
-                Triple("表情を自動で付ける", Icons.Filled.EmojiEmotions) { state.autoExpressions(overwrite = false) },
-                Triple("字幕テンプレート", Icons.Filled.Subtitles) { state.showTemplates = true },
-                Triple("サムネイル作成", Icons.Filled.Photo) { state.showThumbnail = true },
-                Triple("YouTube 投稿素材", Icons.Filled.Description) { state.showYoutube = true },
-                Triple("書き出しキュー", Icons.Filled.Queue) { state.showQueue = true },
-                Triple("ショートカット一覧 (F1)", Icons.Filled.Keyboard) { state.showShortcuts = true },
-            ).forEach { (label, icon, action) ->
-                DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, onClick = { open = false; action() })
+            toolGroups.forEachIndexed { i, ids ->
+                if (i > 0) HorizontalDivider()
+                ids.mapNotNull { id -> editorCommands.firstOrNull { it.id == id } }.filter { !it.desktopOnly || state.platform.isDesktop }.forEach { c ->
+                    val keys = prettyShortcut(state.keysOf(c))
+                    DropdownMenuItem(
+                        text = { Text(c.label) }, leadingIcon = { Icon(c.icon, null) },
+                        trailingIcon = { if (keys.isNotEmpty()) Text(keys, style = MaterialTheme.typography.labelSmall) },
+                        onClick = { open = false; c.action(state) },
+                    )
+                }
             }
         }
     }
 }
+
+private val toolGroups = listOf(
+    listOf("ai_generate", "ai_direct", "ai_opening", "ai_ending", "ai_review", "ai_rewrite", "youtube"),
+    listOf("lint", "import", "replace", "expressions", "subtitle_templates"),
+    listOf("library", "sounds", "mic", "thumbnail"),
+    listOf("bundle", "queue", "package", "save_template"),
+    listOf("history", "shortcuts", "guide"),
+)
 
 /** Tablets / narrow windows: preview + side panel, timeline below. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -268,6 +223,7 @@ private fun MediumEditor(state: AppState, onEditCharacter: (Character) -> Unit) 
     LaunchedEffect(state.aiOpen) { if (state.aiOpen) side = 2 }
     Column(Modifier.fillMaxSize()) {
         UpdateBanner(state)
+        GuideBanner(state)
         Row(Modifier.weight(1f).fillMaxWidth()) {
             PreviewPane(state, Modifier.weight(1f).fillMaxHeight())
             Column(Modifier.width(320.dp).fillMaxHeight()) {
@@ -348,6 +304,7 @@ private fun PreviewPane(state: AppState, modifier: Modifier, compact: Boolean = 
                 valueRange = 0f..(p.duration.toFloat().coerceAtLeast(0.1f)),
                 modifier = Modifier.weight(1f).padding(horizontal = if (compact) 8.dp else 12.dp),
             )
+            if (state.playing && state.playScale < 0.99f && state.config.autoQuality) Text("軽量表示 ${(state.playScale * 100).toInt()}%  ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, maxLines = 1)
             Text(formatTime(p.duration), style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
         if (compact) {
@@ -413,11 +370,19 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
                     }
                 }
             }
+            var shapeMenu by remember { mutableStateOf(false) }
+            Box {
+                AddButton(Icons.Filled.Category, "図形・表・グラフ") { shapeMenu = true }
+                DropdownMenu(shapeMenu, onDismissRequest = { shapeMenu = false }) {
+                    ShapeKind.entries.forEach { k -> DropdownMenuItem(text = { Text(k.label) }, onClick = { shapeMenu = false; state.addShape(k) }) }
+                }
+            }
+            AddButton(Icons.Filled.LibraryMusic, "内蔵の効果音・BGM") { state.showSounds = true }
             AddButton(Icons.Filled.Title, "テロップ") {
                 state.addItem(state.newItemAt(ItemKind.Telop("テロップ"), Layers.TELOP).copy(animIn = Anim.Pop))
             }
             AddButton(Icons.Filled.Image, "画像") {
-                state.platform.pickOpen("画像を選択", listOf("png", "jpg", "jpeg", "webp"))?.let {
+                state.platform.pickOpen("画像を選択", listOf("png", "jpg", "jpeg", "webp", "gif"))?.let {
                     state.addItem(state.newItemAt(ItemKind.Image(it), Layers.IMAGE, 5.0))
                 }
             }
@@ -431,6 +396,7 @@ private fun AssetPanel(state: AppState, onEditCharacter: (Character) -> Unit, mo
             }
             if (state.platform.isDesktop) {
                 AddButton(Icons.Filled.FiberManualRecord, if (state.recordStatus.recording) "録画中…" else "画面を録画") { state.showRecorder = true }
+                AddButton(Icons.Filled.Mic, "マイクで録音") { state.showMic = true }
             }
             AddButton(Icons.Filled.MusicNote, "BGM") {
                 state.platform.pickOpen("BGM を選択", listOf("mp3", "wav", "ogg", "m4a", "flac"))?.let {
@@ -568,6 +534,7 @@ private fun CompactEditor(state: AppState, onEditCharacter: (Character) -> Unit)
     var tab by remember { mutableStateOf(0) }
     LaunchedEffect(state.aiOpen) { if (state.aiOpen) tab = 3 }
     Column(Modifier.fillMaxSize()) {
+        GuideBanner(state)
         PreviewPane(state, Modifier.fillMaxWidth(), compact = true)
         PrimaryTabRowCompat(tab) { tab = it }
         Box(Modifier.weight(1f).fillMaxWidth()) {

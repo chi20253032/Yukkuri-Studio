@@ -163,7 +163,7 @@ pub(crate) mod tests {
         let b = Bouyomi::new(&addr);
         assert_eq!(b.ping().unwrap()["version"], "mock");
         let c = b
-            .synth(&SynthRequest { text: "あいう".into(), reading: "あいう".into(), voice: "f1".into(), speed: 100, pitch: 100, volume: 100 })
+            .synth(&SynthRequest { text: "あいう".into(), reading: "あいう".into(), voice: "f1".into(), speed: 100, pitch: 100, volume: 100, expression: Default::default(), emotion: 0.0, tune: vec![] })
             .unwrap();
         assert!((c.duration() - 0.3).abs() < 0.01);
     }

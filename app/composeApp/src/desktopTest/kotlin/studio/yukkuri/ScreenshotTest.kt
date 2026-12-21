@@ -13,9 +13,9 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.Test
-import studio.yukkuri.data.Expression
-import studio.yukkuri.ui.App
-import studio.yukkuri.ui.AppState
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import studio.yukkuri.data.*
+import studio.yukkuri.ui.*
 import java.io.File
 
 /** Renders the main screens to PNG (build/screenshots) for documentation. */
@@ -127,5 +127,68 @@ class ScreenshotTest {
         runOnUiThread { s.settingsTab = 3; s.showSettings = true }
         shot("9-settings-gpu")
         runOnUiThread { s.showSettings = false; s.settingsTab = 0 }
+
+        // ---- new in 3.0 ----
+        runOnUiThread { s.showPalette = true }
+        shot("10-palette")
+        runOnUiThread { s.showPalette = false; s.showScriptView = true }
+        shot("11-script-view")
+        runOnUiThread { s.showScriptView = false; s.addShape(ShapeKind.BarChart) }
+        waitUntil(timeoutMillis = 10_000) { s.project!!.items.any { it.kind is ItemKind.Shape } }
+        runOnUiThread { s.setMarker(Marker("", 3.0, "ここで驚く", Rgba(230, 60, 60))) }
+        waitUntil(timeoutMillis = 10_000) { s.project!!.markers.size == 1 }
+        val shape = s.project!!.items.first { it.kind is ItemKind.Shape }
+        runOnUiThread { s.select(shape.id); s.seek(shape.start + 1.0) }
+        shot("12-shape-marker")
+        // the accent editor needs a voice that supports it
+        runOnUiThread {
+            s.project!!.character("marisa")!!.let { c ->
+                s.run("update_character", mapOf("character" to enc(c.copy(voice = c.voice.copy(engine = VoiceEngineKind.Builtin)))))
+            }
+        }
+        waitUntil(timeoutMillis = 10_000) { s.project!!.character("marisa")!!.voice.engine == VoiceEngineKind.Builtin }
+        runOnUiThread { s.select(s.project!!.lines[0].id) }
+        waitUntil(timeoutMillis = 10_000) { s.waveforms.isNotEmpty() }
+        shot("13-line-inspector")
+        runCatching { onAllNodesWithContentDescription("開く")[0].performScrollTo().performClick() }
+        Thread.sleep(800)
+        waitForIdle()
+        onNodeWithText("自動に戻す").performScrollTo()
+        shot("14-accent")
+        runOnUiThread { s.showHistory = true }
+        shot("15-history")
+        runOnUiThread { s.showHistory = false; s.showSounds = true }
+        shot("16-sounds")
+        runOnUiThread { s.showSounds = false; s.showExport = true }
+        shot("17-export")
+        runOnUiThread { s.showExport = false; s.showBundle = true }
+        shot("18-bundle")
+        runOnUiThread { s.showBundle = false; s.showShortcuts = true }
+        shot("19-shortcuts")
+        runOnUiThread { s.showShortcuts = false; s.showImport = true }
+        shot("20-import")
+        runOnUiThread { s.showImport = false; s.showMic = true }
+        shot("21-mic")
+        runOnUiThread { s.showMic = false }
+        runOnUiThread {
+            s.select(null)
+            s.guideStep = 2
+            s.aiOpen = true
+            s.setPending(AiResult(explanation = "", script = "x", hunks = listOf(
+                Hunk(line = 3, removed = listOf("reimu: なんだか難しそうね…"), added = listOf("reimu(surprised): なんだか難しそうね…", "@se \"builtin:jajan\""), reason = "驚いた表情と効果音で、つかみを強くします"),
+                Hunk(line = 8, removed = emptyList(), added = listOf("@telop \"量子ビットとは？\" duration=3"), reason = "はじめて出る言葉をテロップで見せます"),
+            )))
+            s.aiAccepted = setOf(0)
+        }
+        shot("23-ai-cards")
+        runOnUiThread {
+            s.clearPending(); s.aiOpen = false; s.guideStep = 0
+            s.aiVariants = "冒頭" to listOf(AiVariant(title = "いきなり問いかけ", script = "", reason = "最初の3秒で引き込みます", lines = listOf(listOf("reimu", "ねえ、今のパソコンの限界って知ってる？"))))
+        }
+        shot("24-variants")
+        runOnUiThread { s.aiVariants = null; s.runLint() }
+        waitUntil(timeoutMillis = 10_000) { s.showFindings != null }
+        shot("25-lint")
+        runOnUiThread { s.showFindings = null }
     }
 }

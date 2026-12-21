@@ -15,7 +15,7 @@ import studio.yukkuri.data.*
 
 /* v2.0 editing features: multi-select, clipboard, snapping, ripple, keyframes, queue, recovery, update, AI 2.0. */
 
-const val APP_VERSION_FALLBACK = "2.2.0"
+const val APP_VERSION_FALLBACK = "3.0.0"
 
 fun AppState.selectedIds(): List<String> = (selection + listOfNotNull(selected)).toList()
 
@@ -30,7 +30,8 @@ fun AppState.select(id: String?, additive: Boolean = false) {
         selected = if (id in selection) id else selection.firstOrNull()
     } else {
         selected = id
-        selection = setOf(id)
+        // grouped items are selected together
+        selection = project?.withGroups(listOf(id))?.toSet()?.plus(id) ?: setOf(id)
     }
 }
 
@@ -147,6 +148,7 @@ fun AppState.placeItem(item: Item, x: Float, y: Float, scale: Float?) {
         is ItemKind.Image -> k.copy(x = x, y = y, scale = scale ?: k.scale)
         is ItemKind.Video -> k.copy(x = x, y = y, scale = scale ?: k.scale)
         is ItemKind.Telop -> k.copy(style = k.style.copy(x = x, y = y))
+        is ItemKind.Shape -> k.copy(x = x, y = y, w = (k.w * (scale ?: 1f)).coerceIn(0.02f, 2f), h = (k.h * (scale ?: 1f)).coerceIn(0.02f, 2f))
         else -> return
     }
     updateItem(item.copy(kind = k))
@@ -167,7 +169,23 @@ fun AppState.autoExpressions(overwrite: Boolean) = launch("表情を選んでい
 }
 
 fun AppState.addEffect(effect: EffectKind) =
-    addItem(newItemAt(ItemKind.Effect(effect, 0.8f), Layers.EFFECT, if (effect == EffectKind.Flash) 0.5 else 1.5))
+    addItem(newItemAt(ItemKind.Effect(effect, 0.8f), Layers.EFFECT, when {
+        effect == EffectKind.Flash -> 0.5
+        effect >= EffectKind.Rain -> 5.0 // weather and film looks last longer
+        else -> 1.5
+    }))
+
+fun AppState.addShape(shape: ShapeKind) {
+    val k = when (shape) {
+        ShapeKind.Arrow -> ItemKind.Shape(shape, w = 0.25f, h = 0.12f)
+        ShapeKind.Bubble -> ItemKind.Shape(shape, w = 0.35f, h = 0.22f, color = Rgba(40, 40, 50), text = "ここに注目！")
+        ShapeKind.Frame, ShapeKind.Circle -> ItemKind.Shape(shape, fill = Rgba(255, 255, 255, 0))
+        ShapeKind.Table -> ItemKind.Shape(shape, w = 0.5f, h = 0.35f, color = Rgba(40, 70, 140), text = "項目|A|B\n速さ|速い|ふつう\n値段|高い|安い")
+        ShapeKind.BarChart -> ItemKind.Shape(shape, w = 0.5f, h = 0.4f, color = Rgba(60, 130, 240), text = "春=30\n夏=80\n秋=55\n冬=20")
+        ShapeKind.Countdown -> ItemKind.Shape(shape, w = 0.2f, h = 0.35f)
+    }
+    addItem(newItemAt(k, Layers.SHAPE, if (shape == ShapeKind.Countdown) 3.0 else 4.0).copy(animIn = Anim.Pop))
+}
 
 // ---------- templates ----------
 fun AppState.templates(onResult: (Map<String, SubtitleStyle>) -> Unit) = launch {
@@ -334,6 +352,8 @@ fun AppState.installUpdate() {
             }
         }
         if (dirty) runCatching { core.call("autosave") }
+        // checked at the next start: tells the user when the update did not arrive
+        runCatching { core.call("update_begin", mapOf("version" to str(u.latest))) }
         toast("インストーラーを起動します…")
         platform.launchInstaller(dest)
     }
@@ -346,8 +366,7 @@ private suspend fun AppState.stageAi(r: JsonObject, note: String) {
         res.outline?.let { append("【構成案】\n$it\n\n") }
         append(res.explanation.ifBlank { note })
     }))
-    aiPendingScript = res.script
-    aiPendingDiff = res.diff
+    setPending(res)
     aiOpen = true
 }
 
@@ -355,6 +374,7 @@ fun AppState.aiGenerate(theme: String, minutes: Double, tone: String, polish: Bo
     aiChat.add(ChatMessage("user", "テーマ「$theme」で約${minutes}分の${tone}動画を作って"))
     aiThinking = true
     aiOpen = true
+    watchAi()
     scopeLaunch {
         try {
             stageAi(core.call("ai_generate", mapOf("theme" to str(theme), "minutes" to num(minutes), "tone" to str(tone), "polish" to bool(polish))), "台本を作成しました。")
@@ -375,6 +395,7 @@ fun AppState.aiRewrite(instruction: String) {
     aiChat.add(ChatMessage("user", "選択した ${ids.size} 件を「$instruction」"))
     aiThinking = true
     aiOpen = true
+    watchAi()
     scopeLaunch {
         try {
             stageAi(core.call("ai_rewrite", mapOf("ids" to enc(ids), "instruction" to str(instruction))), "選択範囲を書き換えました。")
