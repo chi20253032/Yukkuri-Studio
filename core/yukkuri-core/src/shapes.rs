@@ -3,6 +3,7 @@
 
 use crate::model::*;
 use crate::render::{ease_out_back, paint, placed, rounded_rect, wrap_text, Placement, Renderer};
+use crate::render::DrawRect;
 use tiny_skia::*;
 
 fn path_fill_stroke(pm: &mut Pixmap, path: &Path, fill: Rgba, stroke: Rgba, w: f32) {
@@ -109,7 +110,7 @@ impl Renderer {
                     // the open tail covers the bubble's edge
                     path_fill_stroke(&mut layer, &q, *fill, *color, lw);
                     if let Some(c) = Rect::from_xywh(bx - sw * 0.05 + lw, r.bottom() - lw * 1.6, (sw * 0.12 - lw * 2.0).max(0.5), lw * 1.2) {
-                        layer.fill_rect(c, &paint(*fill, 1.0), Transform::identity(), None);
+                        layer.draw_rect(c, &paint(*fill, 1.0));
                     }
                 }
                 self.fit_text(&mut layer, text, inner, hf * 0.08 * pl.scale, text_c);
@@ -158,7 +159,7 @@ impl Renderer {
                     let bh = (base - top) * (v.max(0.0) / max) as f32 * q;
                     let x = inner.x() + slot * i as f32;
                     if let Some(b) = Rect::from_xywh(x + slot * 0.18, base - bh.max(0.5), slot * 0.64, bh.max(0.5)) {
-                        layer.fill_rect(b, &Paint { anti_alias: false, ..paint(*color, 1.0) }, Transform::identity(), None);
+                        layer.draw_rect(b, &Paint { anti_alias: false, ..paint(*color, 1.0) });
                     }
                     if let Some(l) = Rect::from_xywh(x + slot * 0.03, base + sh * 0.01, slot * 0.94, sh * 0.11) {
                         self.fit_text(&mut layer, name, l, sh * 0.08, text_c);
@@ -318,7 +319,7 @@ pub(crate) fn blend(pm: &mut Pixmap, prev: &Pixmap, kind: Anim, q: f32) {
                 let c = |a: f32| Color::from_rgba(0.0, 0.0, 0.0, a).unwrap();
                 let Some(sh) = LinearGradient::new(Point::from_xy(x0, 0.0), Point::from_xy(x1, 0.0), vec![GradientStop::new(0.0, c(a0)), GradientStop::new(1.0, c(a1))], SpreadMode::Pad, Transform::identity()) else { continue };
                 if let Some(r) = Rect::from_ltrb(x0, 0.0, x1, h) {
-                    pm.fill_rect(r, &Paint { shader: sh, ..Default::default() }, Transform::identity(), None);
+                    pm.draw_rect(r, &Paint { shader: sh, ..Default::default() });
                 }
             }
         }

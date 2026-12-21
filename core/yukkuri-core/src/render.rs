@@ -114,6 +114,38 @@ fn color(c: Rgba, alpha: f32) -> Color {
     Color::from_rgba8(c.0, c.1, c.2, ((c.3 as f32) * alpha.clamp(0.0, 1.0)) as u8)
 }
 
+/// `Pixmap::fill_rect` asserts on some rectangles that end up about a pixel wide (also after
+/// clipping at the edge), so everything but full-canvas rectangles is filled as a path.
+pub(crate) trait DrawRect {
+    fn draw_rect(&mut self, r: Rect, p: &Paint);
+}
+
+impl DrawRect for Pixmap {
+    fn draw_rect(&mut self, r: Rect, p: &Paint) {
+        let (w, h) = (self.width() as f32, self.height() as f32);
+        if r.left() <= 0.0 && r.top() <= 0.0 && r.right() >= w && r.bottom() >= h {
+            self.fill_rect(r, p, Transform::identity(), None);
+        } else {
+            self.fill_path(&PathBuilder::from_rect(r), p, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rectangles_of_any_width_can_be_drawn() {
+    let mut pm = Pixmap::new(64, 36).unwrap();
+    for i in 0..900 {
+        let x = -5.0 + i as f32 * 0.083;
+        for w in [0.01, 0.4, 0.99, 1.0, 1.3, 1.99, 2.4, 40.0] {
+            for y in [-3.0, 0.0, 7.37] {
+                pm.draw_rect(Rect::from_xywh(x, y, w, 30.0).unwrap(), &paint(Rgba::WHITE, 0.5));
+                pm.draw_rect(Rect::from_xywh(y, x, 30.0, w).unwrap(), &paint(Rgba::WHITE, 0.5));
+            }
+        }
+    }
+}
+
 pub(crate) fn paint(c: Rgba, alpha: f32) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color(color(c, alpha));
@@ -542,7 +574,7 @@ impl Renderer {
                     None => {
                         // no decoder (e.g. Android without FFmpeg): placeholder
                         if let Some(r) = Rect::from_xywh(cx - iw / 2.0, cy - ih / 2.0, iw, ih) {
-                            pm.fill_rect(r, &paint(Rgba(30, 30, 40, 220), a), Transform::identity(), None);
+                            pm.draw_rect(r, &paint(Rgba(30, 30, 40, 220), a));
                             self.draw_text_block(&mut pm, &["▶ 動画".to_string()], (cx, cy), ih * 0.15, &|_| Rgba::WHITE, Rgba::BLACK, 0.0, a, None);
                         }
                     }
@@ -656,7 +688,7 @@ impl Renderer {
                         Anim::Fade | Anim::None => {
                             if *transition == Anim::Fade {
                                 let rect = Rect::from_xywh(0.0, 0.0, wf, hf).unwrap();
-                                pm.fill_rect(rect, &paint(Rgba::BLACK, 1.0 - q), Transform::identity(), None);
+                                pm.draw_rect(rect, &paint(Rgba::BLACK, 1.0 - q));
                             }
                         }
                         Anim::SlideLeft | Anim::SlideRight | Anim::SlideUp => {
@@ -667,12 +699,12 @@ impl Renderer {
                                 _ => Rect::from_xywh(0.0, -hf * e, wf, hf),
                             };
                             if let Some(r) = rect {
-                                pm.fill_rect(r, &paint(Rgba(25, 25, 35, 255), 1.0), Transform::identity(), None);
+                                pm.draw_rect(r, &paint(Rgba(25, 25, 35, 255), 1.0));
                             }
                         }
                         _ => {
                             let rect = Rect::from_xywh(0.0, 0.0, wf, hf).unwrap();
-                            pm.fill_rect(rect, &paint(Rgba::WHITE, (1.0 - q) * 0.8), Transform::identity(), None);
+                            pm.draw_rect(rect, &paint(Rgba::WHITE, (1.0 - q) * 0.8));
                         }
                     }
                 }
@@ -740,7 +772,7 @@ impl Renderer {
             let ty = (h as f32 - ih as f32 * cover) / 2.0;
             out.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(sx, 0.0, 0.0, sy, tx, ty), None);
             if let Some(r) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
-                out.fill_rect(r, &paint(Rgba::BLACK, 0.45), Transform::identity(), None);
+                out.draw_rect(r, &paint(Rgba::BLACK, 0.45));
             }
         }
         let top = ((h as f32 - ih as f32) / 2.0 - h as f32 * 0.07).max(0.0);
@@ -768,7 +800,7 @@ impl Renderer {
         let bctx = FrameContext { project: &bare, voices: ctx.voices };
         let mut pm = self.render_opts(&bctx, spec.t.max(0.0), w, h, RenderOpts { subtitles: false, nested: false });
         if let Some(r) = Rect::from_xywh(0.0, 0.0, wf, hf) {
-            pm.fill_rect(r, &paint(Rgba::BLACK, spec.darken.clamp(0.0, 0.9)), Transform::identity(), None);
+            pm.draw_rect(r, &paint(Rgba::BLACK, spec.darken.clamp(0.0, 0.9)));
         }
         // characters, large, on the side opposite the title
         let chars: Vec<&Character> = spec.characters.iter().filter_map(|id| p.character(id)).collect();
@@ -812,7 +844,7 @@ impl Renderer {
             let size = hf * 0.075;
             let bh = size * 1.7;
             if let Some(r) = Rect::from_xywh(0.0, hf - bh - hf * 0.04, wf, bh) {
-                pm.fill_rect(r, &paint(spec.sub_band, spec.sub_band.3 as f32 / 255.0), Transform::identity(), None);
+                pm.draw_rect(r, &paint(spec.sub_band, spec.sub_band.3 as f32 / 255.0));
             }
             self.draw_text_block(&mut pm, &[spec.sub.clone()], (wf / 2.0, hf - bh / 2.0 - hf * 0.04), size, &|_| Rgba::WHITE, Rgba::BLACK, size * 0.08, 1.0, None);
         }
@@ -851,7 +883,7 @@ impl Renderer {
                     Transform::identity(),
                 )
                 .unwrap_or(Shader::SolidColor(color(*top, 1.0)));
-                pm.fill_rect(rect, &p, Transform::identity(), None);
+                pm.draw_rect(rect, &p);
                 // subtle vignette
                 let mut v = Paint::default();
                 v.shader = RadialGradient::new(
@@ -863,7 +895,7 @@ impl Renderer {
                     Transform::identity(),
                 )
                 .unwrap_or(Shader::SolidColor(Color::TRANSPARENT));
-                pm.fill_rect(rect, &v, Transform::identity(), None);
+                pm.draw_rect(rect, &v);
             }
             Background::Image { path } => {
                 pm.fill(Color::BLACK);

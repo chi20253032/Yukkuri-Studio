@@ -2,6 +2,7 @@
 //! rendered frame while an `Effect` item is active.
 
 use crate::model::{EffectKind, Item, ItemKind};
+use crate::render::DrawRect;
 use tiny_skia::*;
 
 /// 0..1 envelope: quick fade in/out so effects never pop.
@@ -115,7 +116,7 @@ fn vignette(pm: &mut Pixmap, amount: f32) {
     };
     let paint = Paint { shader, anti_alias: true, ..Default::default() };
     if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
-        pm.fill_rect(rect, &paint, Transform::identity(), None);
+        pm.draw_rect(rect, &paint);
     }
 }
 
@@ -124,7 +125,7 @@ fn flash(pm: &mut Pixmap, a: f32) {
     let mut p = Paint::default();
     p.set_color(Color::from_rgba(1.0, 1.0, 1.0, a.clamp(0.0, 1.0)).unwrap());
     if let Some(r) = Rect::from_xywh(0.0, 0.0, w, h) {
-        pm.fill_rect(r, &p, Transform::identity(), None);
+        pm.draw_rect(r, &p);
     }
 }
 
@@ -263,7 +264,7 @@ fn old_film(pm: &mut Pixmap, a: f32, f: u64) {
         if noise(f * 11 + i) > 0.2 {
             let x = (noise(f / 6 * 31 + i * 5) * 0.5 + 0.5) * w;
             if let Some(r) = Rect::from_xywh(x.floor(), 0.0, (w * 0.0008).max(1.0).round(), h) {
-                pm.fill_rect(r, &p, Transform::identity(), None);
+                pm.draw_rect(r, &p);
             }
         }
     }
