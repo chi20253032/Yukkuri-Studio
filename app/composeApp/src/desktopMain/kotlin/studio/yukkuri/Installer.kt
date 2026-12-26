@@ -100,8 +100,44 @@ object Installer {
         for (c in codes) run("msiexec", "/x", c, "/qb", "/norestart", timeoutSec = 600)
     }
 
+    /** Is [path] an open Yukkuri Studio, or a helper (ffmpeg, voice bridge) started from the install folder [dir]? */
+    internal fun belongsToApp(path: String, dir: String): Boolean {
+        val p = path.replace('/', '\\').lowercase()
+        // the setup itself runs as YukkuriStudio.exe from its temp folder
+        if ("\\yukkuristudiosetup-" in p) return false
+        return p.endsWith("\\yukkuristudio.exe") || p.startsWith(dir.replace('/', '\\').trimEnd('\\').lowercase() + "\\")
+    }
+
+    /** Open copies of the app (wherever installed) and helpers in [dir], without this process and its launcher. */
+    fun openApps(dir: File): List<ProcessHandle> {
+        val me = ProcessHandle.current()
+        val own = generateSequence(me) { it.parent().orElse(null) }.take(8).map { it.pid() }.toSet()
+        return ProcessHandle.allProcesses().toList().filter { h ->
+            h.pid() !in own && h.info().command().map { belongsToApp(it, dir.absolutePath) }.orElse(false)
+        }
+    }
+
+    /**
+     * Closes the open app like its close button does, so unsaved work is auto-saved (offered again at the
+     * next start). What is still there after [seconds] is ended.
+     */
+    fun closeApps(dir: File, seconds: Int = 20) {
+        fun windows() = openApps(dir).filter { it.info().command().orElse("").endsWith("$APP.exe", ignoreCase = true) }
+        val open = windows()
+        if (open.isNotEmpty()) {
+            log("close: asking ${open.map { it.pid() }}")
+            ps("Get-Process -Id ${open.joinToString(",") { it.pid().toString() }} -ErrorAction SilentlyContinue | ForEach-Object { [void]\$_.CloseMainWindow() }")
+            val end = System.currentTimeMillis() + seconds * 1000L
+            while (windows().isNotEmpty() && System.currentTimeMillis() < end) Thread.sleep(300)
+            log(if (windows().isEmpty()) "close: closed normally" else "close: still open")
+        }
+        openApps(dir).forEach { log("close: ending ${it.info().command().orElse("?")}"); it.destroyForcibly() }
+        val end = System.currentTimeMillis() + 5000
+        while (openApps(dir).isNotEmpty() && System.currentTimeMillis() < end) Thread.sleep(200)
+    }
+
     /** Waits (up to [seconds]) for a closing app to release its files — the in-app updater quits right before setup starts. */
-    fun waitUntilClosed(dir: File, seconds: Int = 30): Boolean {
+    fun waitUntilClosed(dir: File, seconds: Int = 15): Boolean {
         repeat(seconds * 2) {
             if (!isRunning(dir)) return true
             Thread.sleep(500)
@@ -134,8 +170,9 @@ object Installer {
     }
 
     fun install(src: File, dir: File, desktop: Boolean, startMenu: Boolean, onProgress: (Float, String) -> Unit) {
-        onProgress(0f, "Yukkuri Studio の終了を待っています")
-        if (!waitUntilClosed(dir)) throw IllegalStateException("Yukkuri Studio が起動中です。終了してからもう一度お試しください。")
+        onProgress(0f, "開いている Yukkuri Studio を閉じています")
+        closeApps(dir)
+        if (!waitUntilClosed(dir)) throw IllegalStateException("開いている Yukkuri Studio を閉じられませんでした。手動で終了してからもう一度お試しください。")
         val files = src.walkTopDown().filter { it.isFile }.toList()
         val total = files.sumOf { it.length() }.coerceAtLeast(1)
         // replace an older copy completely (removed files must not linger)
@@ -181,6 +218,7 @@ object Installer {
 
     /** Removes shortcuts and the registry entry, then deletes the folder once this process has exited. */
     fun uninstall(dir: File, keepData: Boolean) {
+        closeApps(dir)
         val programs = File(System.getenv("APPDATA") ?: "", "Microsoft\\Windows\\Start Menu\\Programs")
         File(programs, "Yukkuri Studio.lnk").delete()
         File(ps("[Environment]::GetFolderPath('Desktop')").trim(), "Yukkuri Studio.lnk").delete()
@@ -250,6 +288,13 @@ fun SetupScreen(src: File, onExit: () -> Unit) {
     var current by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { legacy = withContext(Dispatchers.IO) { Installer.legacyMsiCodes() } }
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(step) {
+        while (step == Step.Welcome) {
+            open = withContext(Dispatchers.IO) { runCatching { Installer.openApps(File(dir)).isNotEmpty() }.getOrDefault(false) }
+            kotlinx.coroutines.delay(1500)
+        }
+    }
     val shown by animateFloatAsState(progress, MaterialTheme.motionScheme.slowSpatialSpec())
 
     AnimatedContent(step, transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = 0.94f)) togetherWith fadeOut(tween(150)) }) { s ->
@@ -280,6 +325,10 @@ fun SetupScreen(src: File, onExit: () -> Unit) {
                         }
                     }
                 }
+                if (open) Text(
+                    "開いている Yukkuri Studio は自動で閉じます。編集中の内容は自動保存されます（書き出し中の動画は中止されます）。",
+                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                )
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
                     OutlinedButton(onClick = { options = !options }, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = 56.dp)) {
@@ -295,6 +344,8 @@ fun SetupScreen(src: File, onExit: () -> Unit) {
                             scope.launch {
                                 val r = withContext(Dispatchers.IO) {
                                     runCatching {
+                                        current = "開いている Yukkuri Studio を閉じています"
+                                        Installer.closeApps(target)
                                         if (removeOld && legacy.isNotEmpty()) {
                                             current = "旧バージョンを削除しています"
                                             Installer.removeLegacy(legacy)
@@ -410,6 +461,7 @@ fun runInstallerMode(args: Array<String>): Boolean {
         Installer.log("silent ${if (src != null) "install from $src" else "uninstall"}")
         val r = runCatching {
             if (src != null) {
+                Installer.closeApps(Installer.defaultDir())
                 val legacy = Installer.legacyMsiCodes()
                 Installer.log("legacy: $legacy")
                 Installer.removeLegacy(legacy)

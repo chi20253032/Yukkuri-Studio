@@ -3838,7 +3838,7 @@ dependencies = [
 
 [[package]]
 name = "yukkuri-cli"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "image",
  "serde_json",
@@ -3847,7 +3847,7 @@ dependencies = [
 
 [[package]]
 name = "yukkuri-core"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "ab_glyph",
  "cpal",
@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "yukkuri-setup"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "winresource",
  "zip 9.9.0",

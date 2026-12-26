@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APP_VERSION: "3.0.0"
+  APP_VERSION: "3.0.1"
 
 jobs:
   rust-tests:
@@ -200,7 +200,15 @@ jobs:
           $proc = Start-Process $inst -PassThru
           Start-Sleep -Seconds 20
           if ($proc.HasExited) { throw "installed app exited early with code $($proc.ExitCode)" }
-          Stop-Process -Id $proc.Id -Force
+          # installing over the open app: it is closed normally (auto-save), not killed
+          $log = Join-Path $env:TEMP "YukkuriStudioSetup.log"
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $p = Start-Process ".\$setup" -ArgumentList "/S" -PassThru
+          if (-not $p.WaitForExit(300000)) { Get-Content $log; throw "setup over the open app timed out" }
+          Get-Content $log
+          if ($p.ExitCode -ne 0) { throw "setup over the open app failed" }
+          if (-not $proc.HasExited) { throw "the open app was not closed" }
+          if (-not (Select-String -Path $log -Pattern "closed normally" -Quiet)) { throw "the open app was not closed normally" }
           $cfg = Join-Path $env:APPDATA "YukkuriStudio"
           if (Test-Path $cfg) { Get-ChildItem $cfg | Format-Table | Out-String | Write-Host }
 

@@ -35,6 +35,19 @@ class InstallerTest {
     }
 
     @Test
+    fun onlyTheAppAndItsHelpersAreClosed() {
+        val dir = "C:\\Users\\a\\AppData\\Local\\Programs\\YukkuriStudio"
+        fun hit(p: String) = Installer.belongsToApp(p, dir)
+        assertTrue(hit("$dir\\YukkuriStudio.exe"))
+        assertTrue(hit("$dir\\app\\resources\\ffmpeg.exe"))
+        assertTrue(hit("C:\\Program Files\\YukkuriStudio\\YukkuriStudio.exe"))
+        assertTrue(!hit("C:\\Users\\a\\AppData\\Local\\Temp\\YukkuriStudioSetup-12\\YukkuriStudio.exe"))
+        assertTrue(!hit("C:\\Users\\a\\Downloads\\YukkuriStudio-Setup-3.0.1.exe"))
+        assertTrue(!hit("C:\\ffmpeg\\ffmpeg.exe"))
+        assertTrue(!hit("${dir}2\\other.exe"))
+    }
+
+    @Test
     fun installCopiesFilesWithProgress() {
         val src = kotlin.io.path.createTempDirectory("yk-src").toFile()
         File(src, "app/resources").mkdirs()
