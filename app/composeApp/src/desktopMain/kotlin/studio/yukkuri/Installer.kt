@@ -148,8 +148,14 @@ object Installer {
     /** Copy with retries: antivirus scanners and a just-closed app hold files for a moment. */
     private fun copyRetry(from: File, to: File) {
         var last: Exception? = null
-        repeat(20) {
+        repeat(20) { n ->
             try {
+                if (to.exists()) {
+                    // the launcher exe is read-only, and Windows refuses to replace such files
+                    if (!to.canWrite()) { log("read-only: ${to.name}"); to.setWritable(true) }
+                    // still refused: move the old file out of the way (removed below or by the next setup)
+                    if (n >= 5) to.renameTo(File(to.path + ".${System.nanoTime()}.old"))
+                }
                 Files.copy(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 return
             } catch (e: Exception) {
@@ -178,8 +184,11 @@ object Installer {
         // replace an older copy completely (removed files must not linger)
         if (dir.exists()) {
             onProgress(0f, "古いファイルを削除しています")
-            File(dir, "app").deleteRecursively()
-            File(dir, "runtime").deleteRecursively()
+            for (old in listOf(File(dir, "app"), File(dir, "runtime"))) {
+                old.walkTopDown().filter { it.isFile && !it.canWrite() }.forEach { it.setWritable(true) }
+                old.deleteRecursively()
+            }
+            dir.listFiles { f -> f.name.endsWith(".old") }?.forEach { it.setWritable(true); it.delete() }
         }
         var done = 0L
         for (f in files) {

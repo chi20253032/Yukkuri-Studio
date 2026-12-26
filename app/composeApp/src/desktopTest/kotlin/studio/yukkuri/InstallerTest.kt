@@ -54,12 +54,14 @@ class InstallerTest {
         File(src, "YukkuriStudio.exe").writeText("exe")
         File(src, "app/resources/a.txt").writeText("x".repeat(1000))
         val dst = kotlin.io.path.createTempDirectory("yk-dst").toFile()
-        File(dst, "app/stale.txt").apply { parentFile.mkdirs(); writeText("old") }
+        File(dst, "app/stale.txt").apply { parentFile.mkdirs(); writeText("old"); setWritable(false) }
+        File(dst, "YukkuriStudio.exe").apply { writeText("old"); setWritable(false) }
         if (!System.getProperty("os.name").lowercase().contains("win")) return
         val seen = mutableListOf<Float>()
         Installer.install(src, dst, desktop = false, startMenu = false) { p, _ -> seen += p }
         assertTrue(File(dst, "app/resources/a.txt").exists())
         assertTrue(!File(dst, "app/stale.txt").exists())
+        assertTrue(File(dst, "YukkuriStudio.exe").readText() == "exe")
         assertTrue(seen.last() == 1f)
         Runtime.getRuntime().exec(arrayOf("reg", "delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YukkuriStudio", "/f")).waitFor()
     }
